@@ -2122,6 +2122,7 @@ class Inbound extends XrayCommonClass {
         const security = forceTls == 'same' ? this.stream.security : forceTls;
         const params = new Map();
         if (security === 'tls') {
+            params.set("security", "tls");
             if (this.stream.isTls) {
                 if (this.stream.tls.settings.fingerprint?.length > 0) params.set("fp", this.stream.tls.settings.fingerprint);
                 if (this.stream.tls.alpn?.length > 0) params.set("alpn", this.stream.tls.alpn);
@@ -2150,7 +2151,7 @@ class Inbound extends XrayCommonClass {
         }
 
         const formattedAddress = address.includes(':') && !address.startsWith('[') ? `[${address}]` : address;
-        const link = `anytls://${encodeURIComponent(clientPassword)}@${formattedAddress}:${port}/`;
+        const link = `anytls://${encodeURIComponent(clientPassword)}@${formattedAddress}:${port}`;
         const url = new URL(link);
         for (const [key, value] of params) {
             url.searchParams.set(key, value);

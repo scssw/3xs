@@ -1112,6 +1112,7 @@ func (s *SubService) genAnyTLSLink(inbound *model.Inbound, email string) string 
 
 	switch security {
 	case "tls":
+		baseParams["security"] = "tls"
 		if tlsSetting, ok := stream["tlsSettings"].(map[string]any); ok && tlsSetting != nil {
 			if alpns, ok := tlsSetting["alpn"].([]any); ok {
 				alpn := make([]string, 0, len(alpns))
@@ -1190,17 +1191,12 @@ func (s *SubService) genAnyTLSLink(inbound *model.Inbound, email string) string 
 			}
 		}
 		if newSecurity != "" && newSecurity != "same" {
-			if newSecurity == "tls" {
-				q.Del("security")
-			} else {
-				q.Set("security", newSecurity)
-			}
+			q.Set("security", newSecurity)
 		}
 		u := &url.URL{
 			Scheme:   "anytls",
 			User:     url.User(password),
 			Host:     net.JoinHostPort(dest, fmt.Sprintf("%d", port)),
-			Path:     "/",
 			RawQuery: q.Encode(),
 			Fragment: s.genRemark(inbound, email, extraRemark),
 		}

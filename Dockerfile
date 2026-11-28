@@ -29,12 +29,7 @@ COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     go build -ldflags "-w -s" -o build/x-ui main.go && \
-    git clone --depth=1 https://github.com/PhoenixNil/Xray-core.git /tmp/xray-core && \
-    git -C /tmp/xray-core fetch --depth=1 origin 6a4f4b73566c100da86049dff9bce9fc17840c97 && \
-    git -C /tmp/xray-core checkout 6a4f4b73566c100da86049dff9bce9fc17840c97 && \
-    cd /tmp/xray-core && \
-    CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -o /app/build/bin/xray-linux-${TARGETARCH:-amd64} -trimpath -buildvcs=false -ldflags="-X github.com/xtls/xray-core/core.build=PhoenixNil -s -w -buildid=" ./main && \
-    rm -rf /tmp/xray-core
+    sh ./scripts/build-xray-v26.4.25-anytls.sh "${TARGETARCH:-amd64}" "/app/build/bin/xray-linux-${TARGETARCH:-amd64}"
 
 
 # ========================================================

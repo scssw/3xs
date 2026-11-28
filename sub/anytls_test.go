@@ -37,8 +37,8 @@ func TestGenAnyTLSLinkAndSubs(t *testing.T) {
 	subSvc.address = "1.2.3.4"
 
 	link := subSvc.getLink(inbound, "alice")
-	if !strings.HasPrefix(link, "anytls://") {
-		t.Fatalf("expected anytls:// link, got %q", link)
+	if !strings.HasPrefix(link, "anytls://") || strings.Contains(link, "/?") {
+		t.Fatalf("unexpected anytls:// link format: %q", link)
 	}
 	u, err := url.Parse(link)
 	if err != nil {
@@ -47,11 +47,11 @@ func TestGenAnyTLSLinkAndSubs(t *testing.T) {
 	if u.User.Username() != "p@ss:word/1" {
 		t.Fatalf("unexpected password in URL: %q", u.User.Username())
 	}
-	if u.Hostname() != "1.2.3.4" || u.Port() != "8443" {
-		t.Fatalf("unexpected host/port: %s", u.Host)
+	if u.Hostname() != "1.2.3.4" || u.Port() != "8443" || u.Path != "" {
+		t.Fatalf("unexpected host/port/path: host=%s path=%q", u.Host, u.Path)
 	}
 	q := u.Query()
-	if q.Get("sni") != "example.com" || q.Get("fp") != "chrome" || q.Get("alpn") != "h2,http/1.1" || q.Get("insecure") != "1" {
+	if q.Get("security") != "tls" || q.Get("sni") != "example.com" || q.Get("fp") != "chrome" || q.Get("alpn") != "h2,http/1.1" || q.Get("insecure") != "1" {
 		t.Fatalf("unexpected query params: %v", q)
 	}
 

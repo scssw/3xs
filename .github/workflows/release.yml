@@ -6,7 +6,7 @@ on:
       tag_name:
         description: 'Release tag name'
         required: false
-        default: 'v2.9.1'
+        default: 'v2.9.2'
   release:
     types: [published]
   push:
@@ -76,15 +76,8 @@ jobs:
           mkdir x-ui/bin
           cd x-ui/bin
           
-          # Build Xray-core from PhoenixNil/Xray-core (AnyTLS support)
-          BIN_DIR="$(pwd)"
-          XRAY_REPO="https://github.com/PhoenixNil/Xray-core.git"
-          XRAY_COMMIT="6a4f4b73566c100da86049dff9bce9fc17840c97"
-          git clone --depth=1 "$XRAY_REPO" /tmp/xray-core
-          git -C /tmp/xray-core fetch --depth=1 origin "$XRAY_COMMIT"
-          git -C /tmp/xray-core checkout "$XRAY_COMMIT"
-          (cd /tmp/xray-core && CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.platform }} go build -o "$BIN_DIR/xray-linux-${{ matrix.platform }}" -trimpath -buildvcs=false -ldflags="-X github.com/xtls/xray-core/core.build=PhoenixNil -s -w -buildid=" ./main)
-          rm -rf /tmp/xray-core
+          # Build Xray-core v26.4.25 patched with AnyTLS (keeps legacy Reality compatibility)
+          sh "$GITHUB_WORKSPACE/scripts/build-xray-v26.4.25-anytls.sh" "${{ matrix.platform }}" "xray-linux-${{ matrix.platform }}"
           wget -q https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
           wget -q https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
           wget -q -O geoip_IR.dat https://github.com/chocolate4u/Iran-v2ray-rules/releases/latest/download/geoip.dat
@@ -114,7 +107,7 @@ jobs:
           elif [ "${{ github.ref_type }}" = "tag" ]; then
             TAG_NAME="${{ github.ref_name }}"
           else
-            TAG_NAME="v2.9.1"
+            TAG_NAME="v2.9.2"
           fi
           echo "tag_name=$TAG_NAME" >> $GITHUB_OUTPUT
           echo "Release tag: $TAG_NAME"
