@@ -198,7 +198,7 @@ func (j *LdapSyncJob) buildClient(ib *model.Inbound, email string, defGB, defExp
 		c.ExpiryTime = time.Now().Add(time.Duration(defExpiryDays) * 24 * time.Hour).UnixMilli()
 	}
 	switch ib.Protocol {
-	case model.Trojan, model.Shadowsocks:
+	case model.Trojan, model.Shadowsocks, model.AnyTLS:
 		c.Password = uuid.NewString()
 	default:
 		c.ID = uuid.NewString()
@@ -280,7 +280,7 @@ func (j *LdapSyncJob) deleteClientsNotInLDAP(inboundTag string, ldapEmails map[s
 			for _, c := range batch {
 				var clientKey string
 				switch ib.Protocol {
-				case model.Trojan:
+				case model.Trojan, model.AnyTLS:
 					clientKey = c.Password
 				case model.Shadowsocks:
 					clientKey = c.Email

@@ -349,6 +349,10 @@ func (s *SubClashService) buildProxy(inbound *model.Inbound, client model.Client
 	case model.Trojan:
 		proxy["type"] = "trojan"
 		proxy["password"] = client.Password
+	case model.AnyTLS:
+		proxy["type"] = "anytls"
+		proxy["password"] = client.Password
+		delete(proxy, "network")
 	case model.Shadowsocks:
 		proxy["type"] = "ss"
 		proxy["password"] = client.Password
@@ -512,12 +516,28 @@ func (s *SubClashService) applySecurity(proxy map[string]any, security string, s
 			if serverName, ok := tlsSettings["serverName"].(string); ok && serverName != "" {
 				proxy["servername"] = serverName
 				switch proxy["type"] {
-				case "trojan":
+				case "trojan", "anytls":
 					proxy["sni"] = serverName
 				}
 			}
 			if fingerprint, ok := tlsSettings["fingerprint"].(string); ok && fingerprint != "" {
 				proxy["client-fingerprint"] = fingerprint
+			}
+			if proxy["type"] == "anytls" {
+				if alpnList, ok := tlsSettings["alpn"].([]any); ok && len(alpnList) > 0 {
+					out := make([]string, 0, len(alpnList))
+					for _, a := range alpnList {
+						if alpnStr, ok := a.(string); ok && alpnStr != "" {
+							out = append(out, alpnStr)
+						}
+					}
+					if len(out) > 0 {
+						proxy["alpn"] = out
+					}
+				}
+				if insecure, ok := tlsSettings["allowInsecure"].(bool); ok && insecure {
+					proxy["skip-cert-verify"] = true
+				}
 			}
 		}
 		return true
@@ -577,6 +597,9 @@ func (s *SubClashService) tlsData(tData map[string]any) map[string]any {
 	tlsData["alpn"] = tData["alpn"]
 	if fingerprint, ok := tlsClientSettings["fingerprint"].(string); ok {
 		tlsData["fingerprint"] = fingerprint
+	}
+	if insecure, ok := tlsClientSettings["allowInsecure"].(bool); ok && insecure {
+		tlsData["allowInsecure"] = true
 	}
 	return tlsData
 }

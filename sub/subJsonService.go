@@ -224,6 +224,8 @@ func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, 
 			newOutbounds = append(newOutbounds, s.genServer(inbound, streamSettings, client))
 		case "hysteria", "hysteria2":
 			newOutbounds = append(newOutbounds, s.genHy(inbound, newStream, client))
+		case "anytls":
+			newOutbounds = append(newOutbounds, s.genAnyTLS(inbound, streamSettings, client))
 		}
 
 		newOutbounds = append(newOutbounds, s.defaultOutbounds...)
@@ -452,6 +454,20 @@ func (s *SubJsonService) genHy(inbound *model.Inbound, newStream map[string]any,
 	}
 
 	outbound.StreamSettings, _ = json.MarshalIndent(newStream, "", "  ")
+	result, _ := json.MarshalIndent(outbound, "", "  ")
+	return result
+}
+
+func (s *SubJsonService) genAnyTLS(inbound *model.Inbound, streamSettings json_util.RawMessage, client model.Client) json_util.RawMessage {
+	outbound := Outbound{}
+	outbound.Protocol = string(inbound.Protocol)
+	outbound.Tag = "proxy"
+	outbound.StreamSettings = streamSettings
+	outbound.Settings = map[string]any{
+		"address":  inbound.Listen,
+		"port":     inbound.Port,
+		"password": client.Password,
+	}
 	result, _ := json.MarshalIndent(outbound, "", "  ")
 	return result
 }

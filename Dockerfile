@@ -2,7 +2,7 @@
 # ========================================================
 # Stage: Builder
 # ========================================================
-FROM golang:1.26.3-alpine AS builder
+FROM golang:1.27.4-alpine AS builder
 WORKDIR /app
 ARG TARGETARCH
 
@@ -10,6 +10,7 @@ ARG TARGETARCH
 RUN apk add --no-cache \
   build-base \
   gcc \
+  git \
   curl \
   unzip
 
@@ -27,7 +28,13 @@ COPY . .
 # 4) 编译（go build 自带 build cache mount，加速重复构建）
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build -ldflags "-w -s" -o build/x-ui main.go
+    go build -ldflags "-w -s" -o build/x-ui main.go && \
+    git clone --depth=1 https://github.com/PhoenixNil/Xray-core.git /tmp/xray-core && \
+    git -C /tmp/xray-core fetch --depth=1 origin 6a4f4b73566c100da86049dff9bce9fc17840c97 && \
+    git -C /tmp/xray-core checkout 6a4f4b73566c100da86049dff9bce9fc17840c97 && \
+    cd /tmp/xray-core && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -o /app/build/bin/xray-linux-${TARGETARCH:-amd64} -trimpath -buildvcs=false -ldflags="-X github.com/xtls/xray-core/core.build=PhoenixNil -s -w -buildid=" ./main && \
+    rm -rf /tmp/xray-core
 
 
 # ========================================================
@@ -46,16 +53,10 @@ RUN apk add --no-cache \
   bash \
   curl \
   unzip
-# --- install xray-core (linux-amd64) into /app/bin ---
+# --- install geoip/geosite into /app/bin (xray binary is built in builder stage) ---
 RUN mkdir -p /app/bin \
-  && XRAY_VER="${XRAY_VERSION}" \
-  && curl -L -o /tmp/xray.zip "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VER}/Xray-linux-64.zip" \
-  && unzip -o /tmp/xray.zip -d /tmp/xray \
-  && mv /tmp/xray/xray /app/bin/xray-linux-amd64 \
-  && mv /tmp/xray/geoip.dat /app/bin/geoip.dat \
-  && mv /tmp/xray/geosite.dat /app/bin/geosite.dat \
-  && chmod +x /app/bin/xray-linux-amd64 \
-  && rm -rf /tmp/xray /tmp/xray.zip
+  && curl -sfL -o /app/bin/geoip.dat https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat \
+  && curl -sfL -o /app/bin/geosite.dat https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
 
 
 # 6) 拷贝产物

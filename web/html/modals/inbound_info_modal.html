@@ -520,7 +520,8 @@
           Protocols.VLESS,
           Protocols.TROJAN, 
           Protocols.SHADOWSOCKS,
-          Protocols.HYSTERIA
+          Protocols.HYSTERIA,
+          Protocols.ANYTLS
         ].includes(this.inbound.protocol)
       ) {
         if (app.ipLimitEnable && this.clientSettings.limitIp) {

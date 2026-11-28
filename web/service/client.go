@@ -72,7 +72,7 @@ func (s *ClientService) GetInboundOptions() ([]InboundBrief, error) {
 	db := database.GetDB()
 	var inbounds []*model.Inbound
 	err := db.Model(&model.Inbound{}).
-		Where("protocol IN ('vmess','vless','trojan','shadowsocks','hysteria','hysteria2')").
+		Where("protocol IN ('vmess','vless','trojan','shadowsocks','hysteria','hysteria2','anytls')").
 		Order("id DESC").
 		Find(&inbounds).Error
 	if err != nil && err != gorm.ErrRecordNotFound {
@@ -361,7 +361,7 @@ func (s *ClientService) AddClient(client *model.Client, inboundIds []int) (bool,
 			if clientCopy.ID == "" {
 				clientCopy.ID = uuid.NewString()
 			}
-		case model.Trojan, model.Shadowsocks:
+		case model.Trojan, model.Shadowsocks, model.AnyTLS:
 			if clientCopy.Password == "" {
 				clientCopy.Password = random.Seq(10)
 			}
@@ -613,7 +613,7 @@ func (s *ClientService) UpdateClient(oldEmail string, client *model.Client, targ
 				if clientCopy.ID == "" {
 					clientCopy.ID = uuid.NewString()
 				}
-			case model.Trojan, model.Shadowsocks:
+			case model.Trojan, model.Shadowsocks, model.AnyTLS:
 				if clientCopy.Password == "" {
 					clientCopy.Password = random.Seq(10)
 				}

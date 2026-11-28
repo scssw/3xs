@@ -2,6 +2,7 @@
 package model
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/mhsanaei/3x-ui/v2/util/json_util"
@@ -23,6 +24,7 @@ const (
 	WireGuard   Protocol = "wireguard"
 	Hysteria    Protocol = "hysteria"
 	Hysteria2   Protocol = "hysteria2"
+	AnyTLS      Protocol = "anytls"
 )
 
 func IsHysteria(p Protocol) bool {
@@ -92,11 +94,42 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 		listen = "0.0.0.0"
 	}
 	listen = fmt.Sprintf("\"%v\"", listen)
+	settingsRaw := json_util.RawMessage(i.Settings)
+	if i.Protocol == AnyTLS && len(i.Settings) > 0 {
+		var settings map[string]any
+		if err := json.Unmarshal([]byte(i.Settings), &settings); err == nil && settings != nil {
+			if clients, ok := settings["clients"].([]any); ok {
+				users := make([]map[string]any, 0, len(clients))
+				for _, rawClient := range clients {
+					c, ok := rawClient.(map[string]any)
+					if !ok {
+						continue
+					}
+					if enable, ok := c["enable"].(bool); ok && !enable {
+						continue
+					}
+					u := map[string]any{
+						"password": c["password"],
+						"email":    c["email"],
+					}
+					if level, ok := c["level"]; ok {
+						u["level"] = level
+					}
+					users = append(users, u)
+				}
+				settings["users"] = users
+				delete(settings, "clients")
+			}
+			if bs, err := json.Marshal(settings); err == nil {
+				settingsRaw = json_util.RawMessage(bs)
+			}
+		}
+	}
 	return &xray.InboundConfig{
 		Listen:         json_util.RawMessage(listen),
 		Port:           i.Port,
 		Protocol:       string(i.Protocol),
-		Settings:       json_util.RawMessage(i.Settings),
+		Settings:       settingsRaw,
 		StreamSettings: json_util.RawMessage(i.StreamSettings),
 		Tag:            i.Tag,
 		Sniffing:       json_util.RawMessage(i.Sniffing),

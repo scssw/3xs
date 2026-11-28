@@ -269,7 +269,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	// Secure client ID
 	for _, client := range clients {
 		switch inbound.Protocol {
-		case "trojan":
+		case "trojan", "anytls":
 			if client.Password == "" {
 				return inbound, false, common.NewError("empty client ID")
 			}
@@ -609,7 +609,7 @@ func (s *InboundService) AddInboundClient(data *model.Inbound) (bool, error) {
 	// Secure client ID
 	for _, client := range clients {
 		switch oldInbound.Protocol {
-		case "trojan":
+		case "trojan", "anytls":
 			if client.Password == "" {
 				return false, common.NewError("empty client ID")
 			}
@@ -722,7 +722,7 @@ func (s *InboundService) DelInboundClient(inboundId int, clientId string) (bool,
 	email := ""
 	client_key := "id"
 	switch oldInbound.Protocol {
-	case "trojan":
+	case "trojan", "anytls":
 		client_key = "password"
 	case "shadowsocks":
 		client_key = "email"
@@ -828,7 +828,7 @@ func (s *InboundService) UpdateInboundClient(data *model.Inbound, clientId strin
 	for index, oldClient := range oldClients {
 		oldClientId := ""
 		switch oldInbound.Protocol {
-		case "trojan":
+		case "trojan", "anytls":
 			oldClientId = oldClient.Password
 			newClientId = clients[0].Password
 		case "shadowsocks":
@@ -1484,10 +1484,12 @@ func (s *InboundService) SetClientTelegramUserID(trafficId int, tgId int64) (boo
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan":
+			case "trojan", "anytls":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
+			case "hysteria", "hysteria2":
+				clientId = oldClient.Auth
 			default:
 				clientId = oldClient.ID
 			}
@@ -1570,10 +1572,12 @@ func (s *InboundService) ToggleClientEnableByEmail(clientEmail string) (bool, bo
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan":
+			case "trojan", "anytls":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
+			case "hysteria", "hysteria2":
+				clientId = oldClient.Auth
 			default:
 				clientId = oldClient.ID
 			}
@@ -1651,10 +1655,12 @@ func (s *InboundService) ResetClientIpLimitByEmail(clientEmail string, count int
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan":
+			case "trojan", "anytls":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
+			case "hysteria", "hysteria2":
+				clientId = oldClient.Auth
 			default:
 				clientId = oldClient.ID
 			}
@@ -1710,10 +1716,12 @@ func (s *InboundService) ResetClientExpiryTimeByEmail(clientEmail string, expiry
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan":
+			case "trojan", "anytls":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
+			case "hysteria", "hysteria2":
+				clientId = oldClient.Auth
 			default:
 				clientId = oldClient.ID
 			}
@@ -1772,10 +1780,12 @@ func (s *InboundService) ResetClientTrafficLimitByEmail(clientEmail string, tota
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan":
+			case "trojan", "anytls":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
+			case "hysteria", "hysteria2":
+				clientId = oldClient.Auth
 			default:
 				clientId = oldClient.ID
 			}
@@ -1860,6 +1870,7 @@ func (s *InboundService) ResetClientTraffic(id int, clientEmail string) (bool, e
 				err1 := s.xrayApi.AddUser(string(inbound.Protocol), inbound.Tag, map[string]any{
 					"email":    client.Email,
 					"id":       client.ID,
+					"auth":     client.Auth,
 					"security": client.Security,
 					"flow":     client.Flow,
 					"password": client.Password,
@@ -2254,7 +2265,7 @@ func (s *InboundService) MigrationRequirements() {
 
 	// Fix inbounds based problems
 	var inbounds []*model.Inbound
-	err = tx.Model(model.Inbound{}).Where("protocol IN (?)", []string{"vmess", "vless", "trojan", "shadowsocks", "hysteria", "hysteria2"}).Find(&inbounds).Error
+	err = tx.Model(model.Inbound{}).Where("protocol IN (?)", []string{"vmess", "vless", "trojan", "shadowsocks", "hysteria", "hysteria2", "anytls"}).Find(&inbounds).Error
 	if err != nil && err != gorm.ErrRecordNotFound {
 		return
 	}

@@ -147,7 +147,7 @@ func (s *SubService) getInboundsBySubId(subId string) ([]*model.Inbound, error) 
 		FROM inbounds,
 			JSON_EACH(JSON_EXTRACT(inbounds.settings, '$.clients')) AS client 
 		WHERE
-			protocol in ('vmess','vless','trojan','shadowsocks','hysteria','hysteria2')
+			protocol in ('vmess','vless','trojan','shadowsocks','hysteria','hysteria2','anytls')
 			AND JSON_EXTRACT(client.value, '$.subId') = ? AND enable = ?
 	)`, subId, true).Find(&inbounds).Error
 	if err != nil {
@@ -171,6 +171,9 @@ func (s *SubService) getClientTraffics(traffics []xray.ClientTraffic, email stri
 }
 
 func (s *SubService) getBoundAddress() string {
+	if database.GetDB() == nil {
+		return ""
+	}
 	address, err := s.settingService.GetInboundBindAddress()
 	if err != nil {
 		return ""
@@ -230,6 +233,8 @@ func (s *SubService) getLink(inbound *model.Inbound, email string) string {
 		return s.genShadowsocksLink(inbound, email)
 	case "hysteria", "hysteria2":
 		return s.genHysteriaLink(inbound, email)
+	case "anytls":
+		return s.genAnyTLSLink(inbound, email)
 	}
 	return ""
 }
@@ -1080,6 +1085,150 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 	u.RawQuery = q.Encode()
 	u.Fragment = s.genRemark(inbound, email, "")
 	return u.String()
+}
+
+func (s *SubService) genAnyTLSLink(inbound *model.Inbound, email string) string {
+	if inbound.Protocol != model.AnyTLS {
+		return ""
+	}
+
+	var stream map[string]any
+	_ = json.Unmarshal([]byte(inbound.StreamSettings), &stream)
+	clients, _ := s.inboundService.GetClients(inbound)
+	clientIndex := -1
+	for i, client := range clients {
+		if client.Email == email {
+			clientIndex = i
+			break
+		}
+	}
+	if clientIndex < 0 {
+		return ""
+	}
+
+	password := clients[clientIndex].Password
+	security, _ := stream["security"].(string)
+	baseParams := make(map[string]string)
+
+	switch security {
+	case "tls":
+		if tlsSetting, ok := stream["tlsSettings"].(map[string]any); ok && tlsSetting != nil {
+			if alpns, ok := tlsSetting["alpn"].([]any); ok {
+				alpn := make([]string, 0, len(alpns))
+				for _, a := range alpns {
+					if v, ok := a.(string); ok && v != "" {
+						alpn = append(alpn, v)
+					}
+				}
+				if len(alpn) > 0 {
+					baseParams["alpn"] = strings.Join(alpn, ",")
+				}
+			}
+			if sniValue, ok := searchKey(tlsSetting, "serverName"); ok {
+				if sni, ok := sniValue.(string); ok && sni != "" {
+					baseParams["sni"] = sni
+				}
+			}
+			tlsSettings, _ := searchKey(tlsSetting, "settings")
+			if fpValue, ok := searchKey(tlsSettings, "fingerprint"); ok {
+				if fp, ok := fpValue.(string); ok && fp != "" {
+					baseParams["fp"] = fp
+				}
+			}
+			if insecure, ok := searchKey(tlsSettings, "allowInsecure"); ok {
+				if v, ok := insecure.(bool); ok && v {
+					baseParams["insecure"] = "1"
+				}
+			}
+			if ech, ok := searchKey(tlsSettings, "echConfigList"); ok {
+				if v, ok := ech.(string); ok && v != "" {
+					baseParams["ech"] = v
+				}
+			}
+		}
+	case "reality":
+		baseParams["security"] = "reality"
+		if realitySetting, ok := stream["realitySettings"].(map[string]any); ok && realitySetting != nil {
+			realitySettings, _ := searchKey(realitySetting, "settings")
+			if sniValue, ok := searchKey(realitySetting, "serverNames"); ok {
+				if sNames, ok := sniValue.([]any); ok && len(sNames) > 0 {
+					baseParams["sni"], _ = sNames[random.Num(len(sNames))].(string)
+				}
+			}
+			if pbkValue, ok := searchKey(realitySettings, "publicKey"); ok {
+				baseParams["pbk"], _ = pbkValue.(string)
+			}
+			if sidValue, ok := searchKey(realitySetting, "shortIds"); ok {
+				if shortIds, ok := sidValue.([]any); ok && len(shortIds) > 0 {
+					baseParams["sid"], _ = shortIds[random.Num(len(shortIds))].(string)
+				}
+			}
+			if fpValue, ok := searchKey(realitySettings, "fingerprint"); ok {
+				if fp, ok := fpValue.(string); ok && fp != "" {
+					baseParams["fp"] = fp
+				}
+			}
+			if pqvValue, ok := searchKey(realitySettings, "mldsa65Verify"); ok {
+				if pqv, ok := pqvValue.(string); ok && pqv != "" {
+					baseParams["pqv"] = pqv
+				}
+			}
+			baseParams["spx"] = "/" + random.Seq(15)
+		}
+	default:
+		baseParams["security"] = "none"
+	}
+
+	buildURL := func(dest string, port int, newSecurity string, extraRemark string) string {
+		q := url.Values{}
+		for k, v := range baseParams {
+			if newSecurity == "none" && (k == "alpn" || k == "sni" || k == "fp" || k == "insecure" || k == "ech") {
+				continue
+			}
+			if v != "" {
+				q.Set(k, v)
+			}
+		}
+		if newSecurity != "" && newSecurity != "same" {
+			if newSecurity == "tls" {
+				q.Del("security")
+			} else {
+				q.Set("security", newSecurity)
+			}
+		}
+		u := &url.URL{
+			Scheme:   "anytls",
+			User:     url.User(password),
+			Host:     net.JoinHostPort(dest, fmt.Sprintf("%d", port)),
+			Path:     "/",
+			RawQuery: q.Encode(),
+			Fragment: s.genRemark(inbound, email, extraRemark),
+		}
+		return u.String()
+	}
+
+	externalProxies, _ := stream["externalProxy"].([]any)
+	if len(externalProxies) > 0 {
+		links := make([]string, 0, len(externalProxies))
+		for _, externalProxy := range externalProxies {
+			ep, ok := externalProxy.(map[string]any)
+			if !ok {
+				continue
+			}
+			newSecurity, _ := ep["forceTls"].(string)
+			dest, _ := ep["dest"].(string)
+			dest = s.resolveExternalAddress(dest)
+			portF, okPort := ep["port"].(float64)
+			if dest == "" || !okPort {
+				continue
+			}
+			epRemark, _ := ep["remark"].(string)
+			links = append(links, buildURL(dest, int(portF), newSecurity, epRemark))
+		}
+		return strings.Join(links, "\n")
+	}
+
+	return buildURL(s.resolveAddress(inbound), inbound.Port, "", "")
 }
 
 func (s *SubService) genRemark(inbound *model.Inbound, email string, extra string) string {

@@ -120,6 +120,7 @@
                 Protocols.TROJAN,
                 Protocols.SHADOWSOCKS,
                 Protocols.HYSTERIA,
+                Protocols.ANYTLS,
                 Protocols.TUNNEL,
                 Protocols.MIXED,
                 Protocols.HTTP,
@@ -215,6 +216,8 @@
                 if (this.isEdit) return;
                 if (newVal === Protocols.HYSTERIA) {
                     this.applyHysteriaDefaults();
+                } else if (newVal === Protocols.ANYTLS) {
+                    this.applyAnyTLSDefaults();
                 }
             },
             'inModal.dbInbound.totalGB'(newVal) {
@@ -387,6 +390,8 @@
                 this.applyClientDefaultsOff();
                 if (this.inbound && this.inbound.protocol === Protocols.HYSTERIA) {
                     this.applyHysteriaDefaults();
+                } else if (this.inbound && this.inbound.protocol === Protocols.ANYTLS) {
+                    this.applyAnyTLSDefaults();
                 }
                 if (this.inbound && this.inbound.canEnableReality && this.inbound.canEnableReality()) {
                     this.inbound.stream.security = 'reality';
@@ -428,6 +433,30 @@
                 this.inbound.stream.network = 'hysteria';
                 this.inbound.stream.security = 'tls';
                 this.inbound.stream.tls.alpn = [ALPN_OPTION.H3];
+                this.inbound.stream.tls.sni = app.defaultDomain || window.location.hostname;
+                if (!this.inbound.stream.tls.certs || this.inbound.stream.tls.certs.length === 0) {
+                    this.inbound.stream.tls.certs = [new TlsStreamSettings.Cert()];
+                }
+                this.inbound.stream.tls.certs[0].useFile = true;
+                this.inbound.stream.tls.certs[0].certFile = app.defaultCert;
+                this.inbound.stream.tls.certs[0].keyFile = app.defaultKey;
+                if (!this.singlePortMultiUser && !this.isEdit) {
+                    this.applyClientDefaultsOff();
+                }
+            },
+            applyAnyTLSDefaults() {
+                if (!this.inbound || this.inbound.protocol !== Protocols.ANYTLS) return;
+                if (!this.inbound.settings || !Array.isArray(this.inbound.settings.anytlses)) {
+                    this.inbound.settings = new Inbound.AnyTLSSettings(Protocols.ANYTLS);
+                }
+                if (!this.inbound.stream) {
+                    this.inbound.stream = new StreamSettings();
+                }
+                if (!this.inbound.stream.tls) {
+                    this.inbound.stream.tls = new TlsStreamSettings();
+                }
+                this.inbound.stream.network = 'tcp';
+                this.inbound.stream.security = 'tls';
                 this.inbound.stream.tls.sni = app.defaultDomain || window.location.hostname;
                 if (!this.inbound.stream.tls.certs || this.inbound.stream.tls.certs.length === 0) {
                     this.inbound.stream.tls.certs = [new TlsStreamSettings.Cert()];

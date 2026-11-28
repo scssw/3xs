@@ -61,7 +61,9 @@
         },  
         getClientId(protocol, client) {
             switch (protocol) {
-                case Protocols.TROJAN: return client.password;
+                case Protocols.TROJAN:
+                case Protocols.ANYTLS:
+                    return client.password;
                 case Protocols.SHADOWSOCKS: return client.email;
                 case Protocols.HYSTERIA: return client.auth;
                 default: return client.id;
@@ -74,6 +76,7 @@
                 case Protocols.TROJAN: return clients.push(new Inbound.TrojanSettings.Trojan());
                 case Protocols.SHADOWSOCKS: return clients.push(new Inbound.ShadowsocksSettings.Shadowsocks(clients[0].method, RandomUtil.randomShadowsocksPassword(inbound.settings.method)));
                 case Protocols.HYSTERIA: return clients.push(new Inbound.HysteriaSettings.Hysteria());
+                case Protocols.ANYTLS: return clients.push(new Inbound.AnyTLSSettings.AnyTLS());
                 default: return null;
             }
         },

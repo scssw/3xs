@@ -19,6 +19,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/proxy/anytls"
 	"github.com/xtls/xray-core/proxy/shadowsocks"
 	"github.com/xtls/xray-core/proxy/shadowsocks_2022"
 	"github.com/xtls/xray-core/proxy/trojan"
@@ -153,10 +154,10 @@ func (x *XrayAPI) AddUser(Protocol string, inboundTag string, user map[string]an
 		case "xchacha20-poly1305", "xchacha20-ietf-poly1305":
 			ssCipherType = shadowsocks.CipherType_XCHACHA20_POLY1305
 		default:
-			ssCipherType = shadowsocks.CipherType_NONE
+			ssCipherType = shadowsocks.CipherType_UNKNOWN
 		}
 
-		if ssCipherType != shadowsocks.CipherType_NONE {
+		if ssCipherType != shadowsocks.CipherType_UNKNOWN {
 			account = serial.ToTypedMessage(&shadowsocks.Account{
 				Password:   user["password"].(string),
 				CipherType: ssCipherType,
@@ -187,6 +188,14 @@ func (x *XrayAPI) AddUser(Protocol string, inboundTag string, user map[string]an
 			Type:  "xray.proxy.hysteria.account.Account",
 			Value: buf,
 		}
+	case "anytls":
+		pwd, _ := user["password"].(string)
+		if pwd == "" {
+			return common.NewError("empty password for anytls")
+		}
+		account = serial.ToTypedMessage(&anytls.Account{
+			Password: pwd,
+		})
 	default:
 		return common.NewErrorf("protocol %s does not support dynamic AddUser", Protocol)
 	}

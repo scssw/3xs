@@ -137,6 +137,11 @@
     {{template "form/hysteria"}}
 </template>
 
+<!-- anytls -->
+<template v-if="inbound.protocol === Protocols.ANYTLS">
+    {{template "form/anytls"}}
+</template>
+
 <!-- tunnel -->
 <template v-if="inbound.protocol === Protocols.TUNNEL">
     {{template "form/tunnel"}}

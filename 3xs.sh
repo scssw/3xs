@@ -60,6 +60,12 @@ install_default_xray() {
         target_name="xray-linux-arm"
     fi
 
+    if [[ -f "bin/${target_name}" && -z "${XRAY_VERSION:-}" ]]; then
+        echo -e "${green}Using bundled Xray-core binary: bin/${target_name}${plain}"
+        chmod +x "bin/${target_name}"
+        return 0
+    fi
+
     echo -e "${green}Installing default Xray-core ${xray_version}...${plain}"
     mkdir -p bin
     curl -4fL -o /tmp/xray-core.zip "https://github.com/XTLS/Xray-core/releases/download/${xray_version}/Xray-linux-${asset_arch}.zip"

@@ -345,7 +345,7 @@
     :class="themeSwitcher.currentTheme" width="680px" @ok="submitForm">
     <a-form :label-col="{ span: 6 }" :wrapper-col="{ span: 17 }">
       <!-- Inbounds selection -->
-      <a-form-item label="关联入站" required help="选择客户端加入的入站节点，如同时勾选 VLESS 和 Hysteria2，创建订阅即可一次性使用全部节点">
+      <a-form-item label="关联入站" required help="选择客户端加入的入站节点，如同时勾选 VLESS、Hysteria2 和 AnyTLS，创建订阅即可一次性使用全部节点">
         <a-checkbox-group v-model="formModal.inboundIds" style="width: 100%;">
           <a-row :gutter="[8, 8]">
             <a-col :span="12" v-for="opt in inboundOptions" :key="opt.id">
@@ -398,9 +398,9 @@
           </a-input>
         </a-form-item>
 
-        <!-- Password for Trojan/Shadowsocks -->
-        <a-form-item label="密码 (Trojan/SS)" :label-col="{ span: 7 }" :wrapper-col="{ span: 17 }">
-          <a-input v-model.trim="formModal.client.password" placeholder="Trojan / Shadowsocks 密码">
+        <!-- Password for Trojan/Shadowsocks/AnyTLS -->
+        <a-form-item label="密码 (Trojan/SS/AnyTLS)" :label-col="{ span: 7 }" :wrapper-col="{ span: 17 }">
+          <a-input v-model.trim="formModal.client.password" placeholder="Trojan / Shadowsocks / AnyTLS 密码">
             <a-icon slot="suffix" type="sync" style="cursor: pointer;" @click="formModal.client.password = RandomUtil.randomSeq(12)"></a-icon>
           </a-input>
         </a-form-item>
@@ -704,6 +704,7 @@
         if (p === 'vmess') return 'cyan';
         if (p === 'trojan') return 'green';
         if (p === 'hysteria' || p === 'hysteria2') return 'purple';
+        if (p === 'anytls') return 'geekblue';
         if (p === 'shadowsocks') return 'orange';
         return 'geekblue';
       },
