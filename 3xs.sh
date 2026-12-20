@@ -85,6 +85,78 @@ install_default_xray() {
     rm -rf /tmp/xray-core /tmp/xray-core.zip
 }
 
+install_default_tsubasa() {
+    local rel_tag="${1:-}"
+    local target_arch="$(arch)"
+    local tsubasa_url=""
+
+    if [[ "${SKIP_TSUBASA_INSTALL:-0}" == "1" ]]; then
+        echo -e "${yellow}SKIP_TSUBASA_INSTALL=1, skipping Tsubasa installation.${plain}"
+        return 0
+    fi
+
+    if [[ "${target_arch}" != "amd64" && "${target_arch}" != "arm64" ]]; then
+        echo -e "${yellow}Skipping Tsubasa installation for unsupported arch: ${target_arch}${plain}"
+        return 0
+    fi
+
+    if [[ -n "${rel_tag}" ]]; then
+        tsubasa_url="https://github.com/scssw/3xs/releases/download/${rel_tag}/tsubasa-linux-${target_arch}.tar.gz"
+    else
+        tsubasa_url="https://github.com/scssw/3xs/releases/latest/download/tsubasa-linux-${target_arch}.tar.gz"
+    fi
+
+    echo -e "${green}Installing Tsubasa service (${target_arch})...${plain}"
+    rm -rf /tmp/tsubasa-install /tmp/tsubasa.tar.gz
+    mkdir -p /tmp/tsubasa-install
+
+    if ! curl -4fLsS --connect-timeout 15 --max-time 180 -o /tmp/tsubasa.tar.gz "${tsubasa_url}"; then
+        local fallback_url="https://github.com/scssw/3xs/releases/latest/download/tsubasa-linux-${target_arch}.tar.gz"
+        if [[ "${fallback_url}" != "${tsubasa_url}" ]]; then
+            curl -4fLsS --connect-timeout 15 --max-time 180 -o /tmp/tsubasa.tar.gz "${fallback_url}" || true
+        fi
+    fi
+
+    if [[ ! -s /tmp/tsubasa.tar.gz ]] || ! tar -xzf /tmp/tsubasa.tar.gz -C /tmp/tsubasa-install 2>/dev/null; then
+        echo -e "${yellow}Warning: Failed to download/extract Tsubasa archive; you can still install it later from 3x-ui panel or tsubasa.sh.${plain}"
+        rm -rf /tmp/tsubasa-install /tmp/tsubasa.tar.gz
+        return 0
+    fi
+
+    local found_tun
+    found_tun="$(find /tmp/tsubasa-install -type f -name 'tsubasa-tun' | head -n1 || true)"
+    if [[ -z "${found_tun}" ]]; then
+        echo -e "${yellow}Warning: tsubasa-tun binary not found in archive; skipping.${plain}"
+        rm -rf /tmp/tsubasa-install /tmp/tsubasa.tar.gz
+        return 0
+    fi
+
+    local src_dir
+    src_dir="$(dirname "${found_tun}")"
+    mkdir -p /usr/local/bin /etc/tsubasa /etc/tsubasa/xui /run/tsubasa-xui
+    chmod 700 /etc/tsubasa /etc/tsubasa/xui /run/tsubasa-xui
+
+    for bin_name in tsubasa-tun tsubasa-server tsubasa-client tsubasa-middle; do
+        if [[ -f "${src_dir}/${bin_name}" ]]; then
+            install -m 0755 "${src_dir}/${bin_name}" "/usr/local/bin/${bin_name}"
+        fi
+    done
+
+    if [[ ! -c /dev/net/tun ]]; then
+        modprobe tun >/dev/null 2>&1 || true
+        if [[ ! -c /dev/net/tun ]]; then
+            mkdir -p /dev/net
+            mknod /dev/net/tun c 10 200 >/dev/null 2>&1 || true
+            chmod 666 /dev/net/tun >/dev/null 2>&1 || true
+        fi
+    fi
+
+    rm -rf /tmp/tsubasa-install /tmp/tsubasa.tar.gz
+    local tsubasa_ver
+    tsubasa_ver="$(/usr/local/bin/tsubasa-tun -version 2>&1 | head -n1 || true)"
+    echo -e "${green}Tsubasa installed successfully: ${tsubasa_ver:-/usr/local/bin/tsubasa-tun}${plain}"
+}
+
 # Simple helpers
 is_ipv4() {
     [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && return 0 || return 1
@@ -906,6 +978,7 @@ install_x-ui() {
         chmod +x bin/xray-linux-arm
     fi
     install_default_xray
+    install_default_tsubasa "${tag_version}"
     if [[ $(arch) == "armv5" || $(arch) == "armv6" || $(arch) == "armv7" ]]; then
         chmod +x x-ui bin/xray-linux-arm
     else
