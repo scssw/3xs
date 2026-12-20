@@ -61,7 +61,7 @@ func TestNormalizeAndBuildTsubasaTOMLs(t *testing.T) {
 	if strings.Contains(peersToml, "pw-expired-2") || strings.Contains(peersToml, "pw-disabled-3") || strings.Contains(peersToml, "pw-quota-4") {
 		t.Fatalf("inactive client leaked into peers.toml:\n%s", peersToml)
 	}
-	if !strings.Contains(exitToml, `listen = ":15300"`) || !strings.Contains(exitToml, `tun = "tsub3"`) {
+	if !strings.Contains(exitToml, `listen = ":15300"`) || !strings.Contains(exitToml, `tun = "tsub3"`) || !strings.Contains(exitToml, `tcp-listen = ":15300"`) {
 		t.Fatalf("unexpected exit.toml:\n%s", exitToml)
 	}
 
@@ -108,5 +108,36 @@ func TestNormalizeTsubasaHandlesStringTgID(t *testing.T) {
 	}
 	if active != 2 || !strings.Contains(peersToml, `"10.9.5.3"`) {
 		t.Fatalf("expected 2 active clients with auto-assigned 10.9.5.3, got active=%d\n%s", active, peersToml)
+	}
+}
+
+func TestBuildTsubasaQuicLookWithTCPFallback(t *testing.T) {
+	inbound := &model.Inbound{
+		Id:       9,
+		Port:     15220,
+		Protocol: model.Tsubasa,
+		Enable:   true,
+		Settings: `{
+			"tunAddr": "10.9.9.1/24",
+			"transport": "udp",
+			"tcpFallback": true,
+			"look": "quic",
+			"lookSite": "www.cloudflare.com:443",
+			"tcpCert": "/should/be/ignored.crt",
+			"tcpKey": "/should/be/ignored.key",
+			"clients": [
+				{"email": "u1", "password": "secret-pw-1", "enable": true}
+			]
+		}`,
+	}
+	exitToml, _, active, err := buildTsubasaTOMLs(inbound, "/etc/tsubasa/xui/peers-9.toml")
+	if err != nil || active != 1 {
+		t.Fatalf("buildTsubasaTOMLs failed: active=%d err=%v", active, err)
+	}
+	if !strings.Contains(exitToml, `look = "quic"`) || !strings.Contains(exitToml, `obfs = false`) || !strings.Contains(exitToml, `tcp-listen = ":15220"`) {
+		t.Fatalf("expected quic look + tcp-listen in exit.toml:\n%s", exitToml)
+	}
+	if strings.Contains(exitToml, "tcp-cert") || strings.Contains(exitToml, "tcp-key") {
+		t.Fatalf("tcp-cert/tcp-key must be omitted when look is enabled:\n%s", exitToml)
 	}
 }

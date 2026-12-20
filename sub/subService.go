@@ -1285,15 +1285,17 @@ func (s *SubService) genTsubasaLink(inbound *model.Inbound, email string) string
 	}
 	if look := strSetting("look"); look != "" {
 		q.Set("look", look)
-		if lookSite := strSetting("lookSite"); lookSite != "" {
-			hostPart := lookSite
-			if h, _, err := net.SplitHostPort(lookSite); err == nil && h != "" {
-				hostPart = h
-			} else if idx := strings.IndexByte(lookSite, ':'); idx > 0 {
-				hostPart = lookSite[:idx]
-			}
-			q.Set("sni", hostPart)
+		lookSite := strSetting("lookSite")
+		if lookSite == "" {
+			lookSite = "www.cloudflare.com:443"
 		}
+		hostPart := lookSite
+		if h, _, err := net.SplitHostPort(lookSite); err == nil && h != "" {
+			hostPart = h
+		} else if idx := strings.IndexByte(lookSite, ':'); idx > 0 {
+			hostPart = lookSite[:idx]
+		}
+		q.Set("sni", hostPart)
 	} else if boolSetting("obfs", true) {
 		q.Set("obfs", "1")
 	}

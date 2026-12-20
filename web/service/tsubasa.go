@@ -75,10 +75,13 @@ type TsubasaInboundSettings struct {
 	Look       string          `json:"look"`
 	LookSite   string          `json:"lookSite"`
 	Transport  string          `json:"transport"`
-	PortRange  string          `json:"portRange"`
-	MaxRate    string          `json:"maxRate"`
-	TCPListen  string          `json:"tcpListen"`
-	Idle       string          `json:"idle"`
+	PortRange   string          `json:"portRange"`
+	MaxRate     string          `json:"maxRate"`
+	TCPFallback *bool           `json:"tcpFallback"`
+	TCPListen   string          `json:"tcpListen"`
+	TCPCert     string          `json:"tcpCert"`
+	TCPKey      string          `json:"tcpKey"`
+	Idle        string          `json:"idle"`
 }
 
 type tsubasaPeerTraffic struct {
@@ -98,6 +101,7 @@ type tsubasaTrafficSnapshot struct {
 type tsubasaInstance struct {
 	inboundId  int
 	tag        string
+	portSpec   string
 	configHash string
 	sockPath   string
 	cmd        *exec.Cmd
@@ -875,16 +879,35 @@ func buildTsubasaTOMLs(inbound *model.Inbound, peersPath string) (exitToml strin
 	}
 	if look != "" {
 		eb.WriteString(fmt.Sprintf("look = %s\n", strconv.Quote(look)))
-		if ls := strings.TrimSpace(cfg.LookSite); ls != "" {
-			eb.WriteString(fmt.Sprintf("look-site = %s\n", strconv.Quote(ls)))
+		ls := strings.TrimSpace(cfg.LookSite)
+		if ls == "" {
+			ls = "www.cloudflare.com:443"
 		}
+		eb.WriteString(fmt.Sprintf("look-site = %s\n", strconv.Quote(ls)))
 	}
 	eb.WriteString(fmt.Sprintf("transport = %s\n", strconv.Quote(cfg.Transport)))
 	if mr := strings.TrimSpace(cfg.MaxRate); mr != "" {
 		eb.WriteString(fmt.Sprintf("max-rate = %s\n", strconv.Quote(mr)))
 	}
-	if tl := strings.TrimSpace(cfg.TCPListen); tl != "" {
-		eb.WriteString(fmt.Sprintf("tcp-listen = %s\n", strconv.Quote(tl)))
+	// Real TCP/TLS dual-listen fallback is supported only with transport = "udp".
+	if cfg.Transport == "udp" {
+		tl := strings.TrimSpace(cfg.TCPListen)
+		if tl == "" && boolDefault(cfg.TCPFallback, true) {
+			tl = fmt.Sprintf("%s:%d", listenHost, inbound.Port)
+		}
+		if tl != "" {
+			eb.WriteString(fmt.Sprintf("tcp-listen = %s\n", strconv.Quote(tl)))
+			// Under a look (e.g. "quic"), the TCP listener automatically performs a Chrome TLS mimic handshake
+			// and forbids -tcp-cert/-tcp-key. Only attach PEM certs when look is empty.
+			if look == "" {
+				certPath := strings.TrimSpace(cfg.TCPCert)
+				keyPath := strings.TrimSpace(cfg.TCPKey)
+				if certPath != "" && keyPath != "" {
+					eb.WriteString(fmt.Sprintf("tcp-cert = %s\n", strconv.Quote(certPath)))
+					eb.WriteString(fmt.Sprintf("tcp-key = %s\n", strconv.Quote(keyPath)))
+				}
+			}
+		}
 	}
 	eb.WriteString(fmt.Sprintf("idle = %s\n", strconv.Quote(cfg.Idle)))
 	eb.WriteString("multi = true\n")
@@ -977,7 +1000,8 @@ func (s *TsubasaService) SyncAll() error {
 			continue
 		}
 
-		inst, err := startTsubasaInstance(bin, in.Id, in.Tag, exitPath, sockPath, hashStr)
+		portSpec := tsubasaUDPPortSpec(in)
+		inst, err := startTsubasaInstance(bin, in.Id, in.Tag, portSpec, exitPath, sockPath, hashStr)
 		if err != nil {
 			logger.Warningf("Tsubasa start inbound %d failed: %v", in.Id, err)
 			setTsubasaLastError(err)
@@ -1017,7 +1041,8 @@ func (s *TsubasaService) StopAll() {
 	tsubasaOnlineMu.Unlock()
 }
 
-func startTsubasaInstance(bin string, inboundId int, tag, exitPath, sockPath, configHash string) (*tsubasaInstance, error) {
+func startTsubasaInstance(bin string, inboundId int, tag, portSpec, exitPath, sockPath, configHash string) (*tsubasaInstance, error) {
+	installTsubasaPortBypass(inboundId, portSpec)
 	args := []string{"-config", exitPath}
 	if runtime.GOOS != "windows" && sockPath != "" {
 		_ = os.Remove(sockPath)
@@ -1026,16 +1051,19 @@ func startTsubasaInstance(bin string, inboundId int, tag, exitPath, sockPath, co
 	cmd := exec.Command(bin, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		removeTsubasaPortBypass(inboundId)
 		return nil, err
 	}
 	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
+		removeTsubasaPortBypass(inboundId)
 		return nil, err
 	}
 
 	inst := &tsubasaInstance{
 		inboundId:  inboundId,
 		tag:        tag,
+		portSpec:   portSpec,
 		configHash: configHash,
 		sockPath:   sockPath,
 		cmd:        cmd,
@@ -1080,6 +1108,75 @@ func stopTsubasaInstanceLocked(inst *tsubasaInstance) {
 	}
 	if inst.sockPath != "" {
 		_ = os.Remove(inst.sockPath)
+	}
+	removeTsubasaPortBypass(inst.inboundId)
+}
+
+func tsubasaUDPPortSpec(in *model.Inbound) string {
+	cfg, err := ParseTsubasaSettings(in.Settings, in.Id)
+	if err == nil {
+		pr := strings.TrimSpace(cfg.PortRange)
+		if idx := strings.LastIndexByte(pr, ':'); idx >= 0 {
+			pr = pr[idx+1:]
+		}
+		if pr != "" {
+			return pr
+		}
+	}
+	if in.Port > 0 {
+		return strconv.Itoa(in.Port)
+	}
+	return ""
+}
+
+// installTsubasaPortBypass inserts a top-priority RETURN rule into nftables `inet hui_porthopping prerouting`
+// (if present on the host) so Hysteria2 UDP port-hopping ranges (e.g. 16666-58888) never hijack Tsubasa ports.
+func installTsubasaPortBypass(inboundId int, portSpec string) {
+	if runtime.GOOS != "linux" || inboundId <= 0 || strings.TrimSpace(portSpec) == "" {
+		return
+	}
+	nftBin, err := exec.LookPath("nft")
+	if err != nil {
+		return
+	}
+	if err := exec.Command(nftBin, "list", "chain", "inet", "hui_porthopping", "prerouting").Run(); err != nil {
+		return
+	}
+	removeTsubasaPortBypass(inboundId)
+	comment := fmt.Sprintf("tsubasa-bypass-%d", inboundId)
+	if out, err := exec.Command(nftBin, "insert", "rule", "inet", "hui_porthopping", "prerouting",
+		"udp", "dport", portSpec, "return", "comment", comment).CombinedOutput(); err != nil {
+		logger.Warningf("Tsubasa nftables porthopping bypass for port %s failed: %v (%s)", portSpec, err, strings.TrimSpace(string(out)))
+	} else {
+		logger.Infof("Installed hui_porthopping bypass for Tsubasa inbound %d (udp dport %s)", inboundId, portSpec)
+	}
+}
+
+func removeTsubasaPortBypass(inboundId int) {
+	if runtime.GOOS != "linux" || inboundId <= 0 {
+		return
+	}
+	nftBin, err := exec.LookPath("nft")
+	if err != nil {
+		return
+	}
+	out, err := exec.Command(nftBin, "-a", "list", "chain", "inet", "hui_porthopping", "prerouting").Output()
+	if err != nil {
+		return
+	}
+	marker := fmt.Sprintf(`comment "tsubasa-bypass-%d"`, inboundId)
+	for _, line := range strings.Split(string(out), "\n") {
+		if !strings.Contains(line, marker) {
+			continue
+		}
+		idx := strings.LastIndex(line, "# handle ")
+		if idx < 0 {
+			continue
+		}
+		handle := strings.TrimSpace(line[idx+len("# handle "):])
+		if handle != "" {
+			_ = exec.Command(nftBin, "delete", "rule", "inet", "hui_porthopping", "prerouting", "handle", handle).Run()
+		}
 	}
 }
 

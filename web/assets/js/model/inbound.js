@@ -2171,7 +2171,8 @@ class Inbound extends XrayCommonClass {
         if (s.fec !== false) params.set('fec', '1');
         if (s.look) {
             params.set('look', s.look);
-            if (s.lookSite) params.set('sni', s.lookSite.split(':')[0]);
+            const ls = s.lookSite || 'www.cloudflare.com:443';
+            params.set('sni', ls.split(':')[0]);
         } else if (s.obfs !== false) {
             params.set('obfs', '1');
         }
@@ -2203,10 +2204,9 @@ class Inbound extends XrayCommonClass {
             `enabled = ${s.fec !== false}`,
         ];
         if (s.look) {
+            const ls = s.lookSite || 'www.cloudflare.com:443';
             lines.push(``, `look = "${s.look}"`);
-            if (s.lookSite) {
-                lines.push(`look-name = "${s.lookSite.split(':')[0]}"`);
-            }
+            lines.push(`look-name = "${ls.split(':')[0]}"`);
         } else {
             lines.push(``, `[obfs]`, `enabled = ${s.obfs !== false}`);
         }
@@ -3267,7 +3267,10 @@ Inbound.TsubasaSettings = class extends Inbound.Settings {
         transport = 'udp',
         portRange = '',
         maxRate = '',
+        tcpFallback = true,
         tcpListen = '',
+        tcpCert = '',
+        tcpKey = '',
         idle = '2m',
     ) {
         super(protocol);
@@ -3285,7 +3288,10 @@ Inbound.TsubasaSettings = class extends Inbound.Settings {
         this.transport = transport;
         this.portRange = portRange;
         this.maxRate = maxRate;
+        this.tcpFallback = tcpFallback;
         this.tcpListen = tcpListen;
+        this.tcpCert = tcpCert;
+        this.tcpKey = tcpKey;
         this.idle = idle;
     }
 
@@ -3307,7 +3313,10 @@ Inbound.TsubasaSettings = class extends Inbound.Settings {
             json.transport || 'udp',
             json.portRange || '',
             json.maxRate || '',
+            json.tcpFallback !== undefined ? json.tcpFallback : true,
             json.tcpListen || '',
+            json.tcpCert || '',
+            json.tcpKey || '',
             json.idle || '2m',
         );
     }
@@ -3328,7 +3337,10 @@ Inbound.TsubasaSettings = class extends Inbound.Settings {
             transport: this.transport || 'udp',
             portRange: this.portRange || '',
             maxRate: this.maxRate || '',
+            tcpFallback: this.tcpFallback !== false,
             tcpListen: this.tcpListen || '',
+            tcpCert: this.tcpCert || '',
+            tcpKey: this.tcpKey || '',
             idle: this.idle || '2m',
         };
     }
