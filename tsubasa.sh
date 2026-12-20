@@ -197,11 +197,46 @@ install_tsubasa_binaries() {
     mkdir -p "$TSUBASA_CONF_DIR" "${TSUBASA_CONF_DIR}/xui" "$TSUBASA_RUN_DIR"
     chmod 700 "$TSUBASA_CONF_DIR" "${TSUBASA_CONF_DIR}/xui" "$TSUBASA_RUN_DIR"
     install_systemd_unit
+    ensure_time_sync
 
     local ver
     ver="$("${TSUBASA_BIN_DIR}/tsubasa-tun" -version 2>&1 | head -n1 || true)"
     log_info "Tsubasa 安装成功! 版本: ${ver:-unknown}"
     log_info "二进制位置: ${TSUBASA_BIN_DIR}/tsubasa-tun"
+}
+
+ensure_time_sync() {
+    # Tsubasa 协议要求客户端与服务端时钟误差 <= 120 秒，未同步时钟会导致 UDP/TCP 握手全部被拒
+    if command -v timedatectl >/dev/null 2>&1; then
+        if [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)" == "yes" ]]; then
+            return 0
+        fi
+    fi
+
+    log_warn "检测到系统未开启 NTP 时间同步，正在自动校准时钟并启用 chrony..."
+    command -v hwclock >/dev/null 2>&1 && hwclock -s >/dev/null 2>&1 || true
+
+    if ! command -v chronyd >/dev/null 2>&1 && [[ ! -x /lib/systemd/systemd-timesyncd ]] && [[ ! -x /usr/lib/systemd/systemd-timesyncd ]]; then
+        if command -v apt-get >/dev/null 2>&1; then
+            apt-get update -qq >/dev/null 2>&1 || true
+            apt-get install -y -qq chrony >/dev/null 2>&1 || true
+        elif command -v dnf >/dev/null 2>&1; then
+            dnf install -y -q chrony >/dev/null 2>&1 || true
+        elif command -v yum >/dev/null 2>&1; then
+            yum install -y -q chrony >/dev/null 2>&1 || true
+        elif command -v apk >/dev/null 2>&1; then
+            apk add --no-cache chrony >/dev/null 2>&1 || true
+        fi
+    fi
+
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl enable --now chrony >/dev/null 2>&1 \
+            || systemctl enable --now chronyd >/dev/null 2>&1 \
+            || systemctl enable --now systemd-timesyncd >/dev/null 2>&1 \
+            || true
+        timedatectl set-ntp true >/dev/null 2>&1 || true
+    fi
+    command -v chronyc >/dev/null 2>&1 && chronyc -a makestep >/dev/null 2>&1 || true
 }
 
 random_secret() {

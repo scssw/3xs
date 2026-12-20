@@ -638,11 +638,17 @@ func NormalizeTsubasaInboundSettings(inbound *model.Inbound) error {
 			if perr != nil {
 				return fmt.Errorf("invalid tsubasa client tunnelIp %q: %w", ipStr, perr)
 			}
-			if usedIPs[addr] {
-				return fmt.Errorf("duplicate tsubasa client tunnelIp %q", addr.String())
+			if !pfx.Contains(addr) {
+				// tunAddr subnet changed (e.g. ensureUniqueTsubasaTun reassigned 10.9.0.1/24 -> 10.9.1.1/24);
+				// clear stale out-of-subnet tunnelIp so the auto-assign pass assigns a valid IP inside pfx.
+				cm["tunnelIp"] = ""
+			} else {
+				if usedIPs[addr] {
+					return fmt.Errorf("duplicate tsubasa client tunnelIp %q", addr.String())
+				}
+				usedIPs[addr] = true
+				cm["tunnelIp"] = addr.String()
 			}
-			usedIPs[addr] = true
-			cm["tunnelIp"] = addr.String()
 		}
 	}
 
@@ -806,7 +812,7 @@ func buildTsubasaTOMLs(inbound *model.Inbound, peersPath string) (exitToml strin
 
 		var ip netip.Addr
 		if strings.TrimSpace(c.TunnelIP) != "" {
-			if parsed, perr := parseClientIP(c.TunnelIP); perr == nil && !usedIPs[parsed] {
+			if parsed, perr := parseClientIP(c.TunnelIP); perr == nil && pfx.Contains(parsed) && !usedIPs[parsed] {
 				ip = parsed
 				usedIPs[ip] = true
 			}
@@ -952,6 +958,16 @@ func (s *TsubasaService) SyncAll() error {
 				delete(tsubasaInstances, in.Id)
 			}
 			continue
+		}
+
+		// Auto-repair legacy/colliding tunAddr or out-of-subnet client tunnelIp in DB so links and peers.toml stay aligned.
+		origSettings := in.Settings
+		if nerr := NormalizeTsubasaInboundSettings(in); nerr == nil && in.Settings != origSettings {
+			if uerr := db.Model(&model.Inbound{}).Where("id = ?", in.Id).Update("settings", in.Settings).Error; uerr != nil {
+				logger.Warningf("Tsubasa inbound %d auto-repair persist failed: %v", in.Id, uerr)
+			} else {
+				logger.Infof("Auto-repaired Tsubasa inbound %d settings (subnet/tunnelIp alignment)", in.Id)
+			}
 		}
 
 		peersPath := filepath.Join(cfgDir, fmt.Sprintf("peers-%d.toml", in.Id))

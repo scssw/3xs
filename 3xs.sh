@@ -152,9 +152,49 @@ install_default_tsubasa() {
     fi
 
     rm -rf /tmp/tsubasa-install /tmp/tsubasa.tar.gz
+    ensure_time_sync
     local tsubasa_ver
     tsubasa_ver="$(/usr/local/bin/tsubasa-tun -version 2>&1 | head -n1 || true)"
     echo -e "${green}Tsubasa installed successfully: ${tsubasa_ver:-/usr/local/bin/tsubasa-tun}${plain}"
+}
+
+ensure_time_sync() {
+    # Tsubasa rejects handshakes when client/server clock skew exceeds 120 seconds.
+    if command -v timedatectl >/dev/null 2>&1; then
+        if [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)" == "yes" ]]; then
+            return 0
+        fi
+    fi
+
+    echo -e "${yellow}Checking system clock / NTP sync (required for Tsubasa <=120s skew)...${plain}"
+    if command -v hwclock >/dev/null 2>&1; then
+        hwclock -s >/dev/null 2>&1 || true
+    fi
+
+    if ! command -v chronyd >/dev/null 2>&1 && [[ ! -x /lib/systemd/systemd-timesyncd ]] && [[ ! -x /usr/lib/systemd/systemd-timesyncd ]]; then
+        case "${release}" in
+            ubuntu | debian | armbian)
+                apt-get install -y -q chrony >/dev/null 2>&1 || true
+                ;;
+            fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol | centos)
+                (dnf install -y -q chrony || yum install -y -q chrony) >/dev/null 2>&1 || true
+                ;;
+            alpine)
+                apk add chrony >/dev/null 2>&1 || true
+                ;;
+        esac
+    fi
+
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl enable --now chrony >/dev/null 2>&1 \
+            || systemctl enable --now chronyd >/dev/null 2>&1 \
+            || systemctl enable --now systemd-timesyncd >/dev/null 2>&1 \
+            || true
+        timedatectl set-ntp true >/dev/null 2>&1 || true
+    fi
+    if command -v chronyc >/dev/null 2>&1; then
+        chronyc -a makestep >/dev/null 2>&1 || true
+    fi
 }
 
 # Simple helpers

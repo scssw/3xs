@@ -141,3 +141,33 @@ func TestBuildTsubasaQuicLookWithTCPFallback(t *testing.T) {
 		t.Fatalf("tcp-cert/tcp-key must be omitted when look is enabled:\n%s", exitToml)
 	}
 }
+
+func TestNormalizeTsubasaReassignsOutOfSubnetTunnelIP(t *testing.T) {
+	inbound := &model.Inbound{
+		Id:       106,
+		Port:     11357,
+		Protocol: model.Tsubasa,
+		Enable:   true,
+		Settings: `{
+			"tunAddr": "10.9.1.1/24",
+			"tunName": "tsub106",
+			"clients": [
+				{"email": "JPSB:11357-1.20", "password": "pw1", "enable": true, "tunnelIp": "10.9.0.2"}
+			]
+		}`,
+	}
+	if err := NormalizeTsubasaInboundSettings(inbound); err != nil {
+		t.Fatalf("NormalizeTsubasaInboundSettings failed: %v", err)
+	}
+	var parsed TsubasaInboundSettings
+	if err := json.Unmarshal([]byte(inbound.Settings), &parsed); err != nil {
+		t.Fatalf("unmarshal settings: %v", err)
+	}
+	if len(parsed.Clients) != 1 || parsed.Clients[0].TunnelIP != "10.9.1.2" {
+		t.Fatalf("expected stale 10.9.0.2 to be reassigned to 10.9.1.2, got %+v", parsed.Clients)
+	}
+	_, peersToml, active, err := buildTsubasaTOMLs(inbound, "/etc/tsubasa/xui/peers-106.toml")
+	if err != nil || active != 1 || !strings.Contains(peersToml, `"10.9.1.2"`) {
+		t.Fatalf("expected peers.toml to contain 10.9.1.2, got active=%d err=%v\n%s", active, err, peersToml)
+	}
+}
