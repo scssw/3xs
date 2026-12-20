@@ -190,7 +190,17 @@
                 this.storedInboundExpiryTime = null;
                 this.applyInboundDefaults();
                 const stored = localStorage.getItem(SINGLE_PORT_MULTI_USER_STORAGE_KEY);
-                this.singlePortMultiUser = stored === 'true';
+                const nextMulti = stored === 'true';
+                this.singlePortMultiUser = nextMulti;
+                if (nextMulti) {
+                    if (this.storedInboundTotalGB === null) {
+                        this.storedInboundTotalGB = this.dbInbound.totalGB;
+                        this.storedInboundExpiryTime = this.dbInbound._expiryTime;
+                    }
+                    this.dbInbound.totalGB = 0;
+                    this.dbInbound._expiryTime = null;
+                    this.applyClientDefaultsOn();
+                }
                 if (this.inbound && this.inbound.stream && this.inbound.stream.security === 'reality') {
                     this.$nextTick(() => {
                         this.autoPickBestRealityCandidate();
@@ -229,6 +239,10 @@
                     this.applyAnyTLSDefaults();
                 } else if (newVal === Protocols.TSUBASA) {
                     this.applyTsubasaDefaults();
+                } else if (this.singlePortMultiUser) {
+                    this.applyClientDefaultsOn();
+                } else {
+                    this.applyClientDefaultsOff();
                 }
             },
             'inModal.dbInbound.totalGB'(newVal) {
@@ -453,8 +467,12 @@
                 this.inbound.stream.tls.certs[0].useFile = true;
                 this.inbound.stream.tls.certs[0].certFile = app.defaultCert;
                 this.inbound.stream.tls.certs[0].keyFile = app.defaultKey;
-                if (!this.singlePortMultiUser && !this.isEdit) {
-                    this.applyClientDefaultsOff();
+                if (!this.isEdit) {
+                    if (this.singlePortMultiUser) {
+                        this.applyClientDefaultsOn();
+                    } else {
+                        this.applyClientDefaultsOff();
+                    }
                 }
             },
             applyAnyTLSDefaults() {
@@ -477,8 +495,12 @@
                 this.inbound.stream.tls.certs[0].useFile = true;
                 this.inbound.stream.tls.certs[0].certFile = app.defaultCert;
                 this.inbound.stream.tls.certs[0].keyFile = app.defaultKey;
-                if (!this.singlePortMultiUser && !this.isEdit) {
-                    this.applyClientDefaultsOff();
+                if (!this.isEdit) {
+                    if (this.singlePortMultiUser) {
+                        this.applyClientDefaultsOn();
+                    } else {
+                        this.applyClientDefaultsOff();
+                    }
                 }
             },
             async fetchTsubasaStatus() {
@@ -537,10 +559,10 @@
                     if (!this.inbound.port || (this.inbound.port >= 16666 && this.inbound.port <= 58888)) {
                         this.inbound.port = RandomUtil.randomInteger(15000, 16500);
                     }
-                    if (!this.singlePortMultiUser) {
-                        this.applyClientDefaultsOff();
+                    if (this.singlePortMultiUser) {
+                        this.applyClientDefaultsOn();
                     } else {
-                        this.applyClientEmailDefault();
+                        this.applyClientDefaultsOff();
                     }
                 }
             },
