@@ -396,7 +396,15 @@ func (s *StreamServer) serveHub(sc *streamconn.Conn, l *link.Link, key *serverKe
 			}
 		}
 	}()
+	var mappedIP atomic.Pointer[netip.Addr]
 	deliver := func(reply []byte) {
+		if s.cfg.MapPeerIPs {
+			if orig := mappedIP.Load(); orig != nil {
+				if rewritten, _, changed := rewriteIPv4Addr(reply, false, *orig); changed {
+					reply = rewritten
+				}
+			}
+		}
 		select {
 		case <-done:
 		case replies <- reply:
@@ -433,16 +441,26 @@ func (s *StreamServer) serveHub(sc *streamconn.Conn, l *link.Link, key *serverKe
 			if ev.Type != link.EventData {
 				continue
 			}
-			if !s.keys.admit(s.cfg, key, ev.Data) {
+			pkt := ev.Data
+			if s.cfg.MapPeerIPs {
+				if mappedPkt, origIP, ok := mapPeerInboundIPv4(key, pkt); ok {
+					if cur := mappedIP.Load(); cur == nil || *cur != origIP {
+						cp := origIP
+						mappedIP.Store(&cp)
+					}
+					pkt = mappedPkt
+				}
+			}
+			if !s.keys.admit(s.cfg, key, pkt) {
 				continue // from an inner address this client does not hold
 			}
-			if src, _, ok := innerIPs(ev.Data); ok &&
+			if src, _, ok := innerIPs(pkt); ok &&
 				!hasAddr(innerAddrs, src) && len(innerAddrs) < maxInnerAddrs {
 				innerAddrs = append(innerAddrs, src)
 				s.hub.register(src, sc, deliver)
 			}
-			s.cfg.Traffic.AddUp(keyName(key), uint64(len(ev.Data)))
-			_ = s.hub.writeToDevice(ev.Data)
+			s.cfg.Traffic.AddUp(keyName(key), uint64(len(pkt)))
+			_ = s.hub.writeToDevice(pkt)
 		}
 	}
 }

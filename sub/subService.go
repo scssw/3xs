@@ -85,8 +85,16 @@ func (s *SubService) GetSubs(subId string, host string) ([]string, int64, xray.C
 				if !client.Enable {
 					continue
 				}
-				link := s.getLink(inbound, client.Email)
-				result = append(result, link)
+				if inbound.Protocol == model.Tsubasa {
+					for _, tlink := range s.genTsubasaLinks(inbound, client.Email) {
+						if tlink != "" {
+							result = append(result, tlink)
+						}
+					}
+				} else {
+					link := s.getLink(inbound, client.Email)
+					result = append(result, link)
+				}
 				if !seenEmails[client.Email] {
 					seenEmails[client.Email] = true
 					ct := s.getClientTraffics(inbound.ClientStats, client.Email)
@@ -1239,9 +1247,9 @@ func (s *SubService) genAnyTLSLink(inbound *model.Inbound, email string) string 
 	return buildURL(s.resolveAddress(inbound), inbound.Port, "", "")
 }
 
-func (s *SubService) genTsubasaLink(inbound *model.Inbound, email string) string {
+func (s *SubService) genTsubasaLinks(inbound *model.Inbound, email string) []string {
 	if inbound.Protocol != model.Tsubasa {
-		return ""
+		return nil
 	}
 	clients, _ := s.inboundService.GetClients(inbound)
 	clientIndex := -1
@@ -1252,7 +1260,7 @@ func (s *SubService) genTsubasaLink(inbound *model.Inbound, email string) string
 		}
 	}
 	if clientIndex < 0 {
-		return ""
+		return nil
 	}
 	client := clients[clientIndex]
 
@@ -1275,46 +1283,84 @@ func (s *SubService) genTsubasaLink(inbound *model.Inbound, email string) string
 		v, _ := settings[key].(string)
 		return strings.TrimSpace(v)
 	}
-
-	q := url.Values{}
-	if ip := strings.TrimSpace(client.TunnelIP); ip != "" {
-		q.Set("ip", ip)
-	}
-	if boolSetting("fec", true) {
-		q.Set("fec", "1")
-	}
-	if look := strSetting("look"); look != "" {
-		q.Set("look", look)
+	lookHost := func() string {
 		lookSite := strSetting("lookSite")
 		if lookSite == "" {
 			lookSite = "www.cloudflare.com:443"
 		}
-		hostPart := lookSite
 		if h, _, err := net.SplitHostPort(lookSite); err == nil && h != "" {
-			hostPart = h
-		} else if idx := strings.IndexByte(lookSite, ':'); idx > 0 {
-			hostPart = lookSite[:idx]
+			return h
 		}
-		q.Set("sni", hostPart)
-	} else if boolSetting("obfs", true) {
-		q.Set("obfs", "1")
-	}
-	if boolSetting("streams", true) {
-		q.Set("streams", "1")
-	}
-	if transport := strSetting("transport"); transport != "" && transport != "udp" {
-		q.Set("transport", transport)
+		if idx := strings.IndexByte(lookSite, ':'); idx > 0 {
+			return lookSite[:idx]
+		}
+		return lookSite
 	}
 
 	dest := s.resolveAddress(inbound)
-	u := &url.URL{
-		Scheme:   "tsubasa",
-		User:     url.User(client.Password),
-		Host:     net.JoinHostPort(dest, fmt.Sprintf("%d", inbound.Port)),
-		RawQuery: q.Encode(),
-		Fragment: s.genRemark(inbound, email, ""),
+	buildOne := func(forceTCP bool, extraRemark string) string {
+		q := url.Values{}
+		if ip := strings.TrimSpace(client.TunnelIP); ip != "" {
+			q.Set("ip", ip)
+		}
+		if boolSetting("fec", true) {
+			q.Set("fec", "1")
+		}
+		look := strSetting("look")
+		transport := strSetting("transport")
+		if transport == "" {
+			transport = "udp"
+		}
+		if forceTCP || transport == "tcp" {
+			q.Set("transport", "tcp")
+			q.Set("look", "tls")
+			q.Set("sni", lookHost())
+		} else {
+			if look != "" {
+				q.Set("look", look)
+				q.Set("sni", lookHost())
+			} else if boolSetting("obfs", true) {
+				q.Set("obfs", "1")
+			}
+			if transport != "udp" {
+				q.Set("transport", transport)
+			}
+		}
+		if boolSetting("streams", true) {
+			q.Set("streams", "1")
+		}
+		u := &url.URL{
+			Scheme:   "tsubasa",
+			User:     url.User(client.Password),
+			Host:     net.JoinHostPort(dest, fmt.Sprintf("%d", inbound.Port)),
+			RawQuery: q.Encode(),
+			Fragment: s.genRemark(inbound, email, extraRemark),
+		}
+		return u.String()
 	}
-	return u.String()
+
+	transport := strSetting("transport")
+	if transport == "" {
+		transport = "udp"
+	}
+	if transport == "tcp" {
+		return []string{buildOne(true, "")}
+	}
+	links := []string{buildOne(false, "")}
+	// Dual-stack UDP + TCP Chrome TLS: also emit a direct TCP Chrome TLS node (-TCP)
+	// so UDP-throttled/blocked carriers (e.g. China Mobile) can connect over TCP directly.
+	if transport == "udp" && strSetting("look") != "" && boolSetting("tcpFallback", true) {
+		links = append(links, buildOne(true, "TCP"))
+	}
+	return links
+}
+
+func (s *SubService) genTsubasaLink(inbound *model.Inbound, email string) string {
+	links := s.genTsubasaLinks(inbound, email)
+	if len(links) == 0 {
+		return ""
+	}
+	return links[0]
 }
 
 func (s *SubService) genRemark(inbound *model.Inbound, email string, extra string) string {

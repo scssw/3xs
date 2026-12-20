@@ -148,6 +148,11 @@ type Config struct {
 	// Traffic, if non-nil on a server, records per-peer upload/download bytes
 	// and last-seen timestamps across packet, hub, stream, and dual transports.
 	Traffic *TrafficTracker
+	// MapPeerIPs (Server, hub mode): when a peer has a single /32 IPv4 AllowedIP
+	// and sends IPv4 packets from a different inner address (e.g. mobile clients
+	// whose VPN adapter defaults to 10.9.0.2), transparently 1:1 NAT source/dest
+	// onto the peer's assigned IPv4 instead of dropping the packet.
+	MapPeerIPs bool
 }
 
 func (c Config) reorderDepth() int {
@@ -626,6 +631,7 @@ type serverSession struct {
 	// address happened to arrive first left the client's real address
 	// unrouted and blackholed every reply until it re-handshaked.
 	innerAddrs []netip.Addr
+	mappedIP   atomic.Pointer[netip.Addr] // MapPeerIPs: client's original inner IPv4 before 1:1 NAT to peer's /32
 
 	mu    sync.Mutex
 	peer  *net.UDPAddr                  // where the session's first path comes from
@@ -1082,6 +1088,15 @@ func (s *Server) reorderLoop(ctx context.Context, ss *serverSession) {
 
 func (s *Server) writeUp(ss *serverSession, pkt []byte) {
 	if s.hub != nil {
+		if s.cfg.MapPeerIPs {
+			if mappedPkt, origIP, ok := mapPeerInboundIPv4(ss.key, pkt); ok {
+				if cur := ss.mappedIP.Load(); cur == nil || *cur != origIP {
+					cp := origIP
+					ss.mappedIP.Store(&cp)
+				}
+				pkt = mappedPkt
+			}
+		}
 		if !s.keys.admit(s.cfg, ss.key, pkt) {
 			return // from an inner address this client does not hold
 		}

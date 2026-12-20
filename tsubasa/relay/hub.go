@@ -177,6 +177,13 @@ func (s *Server) route(ss *serverSession, ip netip.Addr) {
 		if peer == nil {
 			return
 		}
+		if s.cfg.MapPeerIPs {
+			if orig := ss.mappedIP.Load(); orig != nil {
+				if rewritten, _, changed := rewriteIPv4Addr(reply, false, *orig); changed {
+					reply = rewritten
+				}
+			}
+		}
 		s.cfg.Traffic.AddDown(keyName(ss.key), uint64(len(reply)))
 		wires, err := ss.link.Encode(reply)
 		if err != nil {

@@ -864,6 +864,18 @@ func buildTsubasaTOMLs(inbound *model.Inbound, peersPath string) (exitToml strin
 	fec := boolDefault(cfg.FEC, true)
 	obfs := boolDefault(cfg.Obfs, true)
 	look := strings.TrimSpace(cfg.Look)
+	serverTransport := strings.TrimSpace(cfg.Transport)
+	if serverTransport == "" {
+		serverTransport = "udp"
+	}
+	// "tcp" UI mode runs dual-stack UDP + TCP Chrome TLS on the server while emitting direct TCP Chrome TLS client links.
+	pureTCPMode := serverTransport == "tcp"
+	if pureTCPMode {
+		serverTransport = "udp"
+		if look == "" {
+			look = "quic"
+		}
+	}
 	if look != "" {
 		// Tsubasa forbids combining look and obfs.
 		obfs = false
@@ -891,14 +903,14 @@ func buildTsubasaTOMLs(inbound *model.Inbound, peersPath string) (exitToml strin
 		}
 		eb.WriteString(fmt.Sprintf("look-site = %s\n", strconv.Quote(ls)))
 	}
-	eb.WriteString(fmt.Sprintf("transport = %s\n", strconv.Quote(cfg.Transport)))
+	eb.WriteString(fmt.Sprintf("transport = %s\n", strconv.Quote(serverTransport)))
 	if mr := strings.TrimSpace(cfg.MaxRate); mr != "" {
 		eb.WriteString(fmt.Sprintf("max-rate = %s\n", strconv.Quote(mr)))
 	}
-	// Real TCP/TLS dual-listen fallback is supported only with transport = "udp".
-	if cfg.Transport == "udp" {
+	// Real TCP/TLS dual-listen fallback is supported only with serverTransport = "udp".
+	if serverTransport == "udp" {
 		tl := strings.TrimSpace(cfg.TCPListen)
-		if tl == "" && boolDefault(cfg.TCPFallback, true) {
+		if tl == "" && (pureTCPMode || boolDefault(cfg.TCPFallback, true)) {
 			tl = fmt.Sprintf("%s:%d", listenHost, inbound.Port)
 		}
 		if tl != "" {
@@ -917,6 +929,7 @@ func buildTsubasaTOMLs(inbound *model.Inbound, peersPath string) (exitToml strin
 	}
 	eb.WriteString(fmt.Sprintf("idle = %s\n", strconv.Quote(cfg.Idle)))
 	eb.WriteString("multi = true\n")
+	eb.WriteString("map-peer-ips = true\n")
 	eb.WriteString(fmt.Sprintf("peers = %s\n", strconv.Quote(peersPath)))
 
 	return eb.String(), pb.String(), activeCount, nil

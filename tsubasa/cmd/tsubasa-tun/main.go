@@ -86,6 +86,7 @@ func main() {
 	streams := flag.Bool("streams", false, "server: take TCP connections from clients as reliable streams and open them here, resolving names here too (yamabiko's SOCKS mode uses them when this is on); off, TCP is carried inside the tunnel")
 	gateway := flag.Bool("gateway", false, "server: act as an internet gateway (enable ip_forward + NAT the tunnel subnet; auto-reverted on exit)")
 	multi := flag.Bool("multi", false, "server: serve many clients over one TUN, demuxed by inner address (each client needs a distinct tun-addr)")
+	mapPeerIPs := flag.Bool("map-peer-ips", false, "server: 1:1 NAT a peer's inner IPv4 onto its single /32 AllowedIP when its local adapter uses another address (e.g. mobile clients hardcoded to 10.9.0.2)")
 	peersPath := flag.String("peers", "", "server: file giving each client a password of its own and the inner addresses it may use (one [name] section each: password, ips); implies -multi. Without it every client shares the one password, and any of them can take over another's inner address. With it, the shared password may be left out, and then only the listed clients are served")
 	tcpListen := flag.String("tcp-listen", "", "server: also accept the TCP/TLS stream transport here (e.g. :443) — the UDP-blocked fallback, sharing one TUN (implies multi)")
 	carryListen := flag.String("carry-listen", "", "server: also take clients that come through a chain of relays which carries their sessions (a client's -via). The chain's last hop comes here as to a tsubasa-server, under -carry-password, and a client that came through it is a client like the others, under its own password (implies -multi). HOST:FIRST-LAST listens on a range of ports")
@@ -173,6 +174,7 @@ func main() {
 		cfg.Streams = *streams
 		cfg.NoTailRepair = !*tailRepair
 		cfg.LookTarget = *lookSite
+		cfg.MapPeerIPs = *mapPeerIPs
 		if cfg.MaxRate, err = relay.ParseRate(*maxRate); err != nil {
 			log.Fatalf("tsubasa-tun: -max-rate: %v", err)
 		}
