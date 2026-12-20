@@ -31,6 +31,10 @@
         inbound: new Inbound(),
         dbInbound: new DBInbound(),
         ok() {
+            if (!inModal.isEdit && inModal.inbound && inModal.inbound.protocol === Protocols.TSUBASA && inboundModalVueInstance && !inboundModalVueInstance.tsubasaInstalled) {
+                inboundModalVueInstance.promptInstallTsubasa();
+                return;
+            }
             ObjectUtil.execute(inModal.confirm, inModal.inbound, inModal.dbInbound);
         },
         show({ title = '', okText = '{{ i18n "sure" }}', inbound = null, dbInbound = null, confirm = (inbound, dbInbound) => { }, isEdit = false }) {
@@ -114,6 +118,9 @@
             realityScanning: false,
             realityAutoPicking: false,
             realityScanResult: null,
+            tsubasaInstalled: false,
+            tsubasaVersion: '',
+            tsubasaInstalling: false,
             protocolOptions: [
                 Protocols.VMESS,
                 Protocols.VLESS,
@@ -121,6 +128,7 @@
                 Protocols.SHADOWSOCKS,
                 Protocols.HYSTERIA,
                 Protocols.ANYTLS,
+                Protocols.TSUBASA,
                 Protocols.TUNNEL,
                 Protocols.MIXED,
                 Protocols.HTTP,
@@ -176,6 +184,7 @@
         watch: {
             'inModal.visible'(isVisible) {
                 if (!isVisible) return;
+                this.fetchTsubasaStatus();
                 if (this.isEdit) return;
                 this.storedInboundTotalGB = null;
                 this.storedInboundExpiryTime = null;
@@ -218,6 +227,8 @@
                     this.applyHysteriaDefaults();
                 } else if (newVal === Protocols.ANYTLS) {
                     this.applyAnyTLSDefaults();
+                } else if (newVal === Protocols.TSUBASA) {
+                    this.applyTsubasaDefaults();
                 }
             },
             'inModal.dbInbound.totalGB'(newVal) {
@@ -392,6 +403,8 @@
                     this.applyHysteriaDefaults();
                 } else if (this.inbound && this.inbound.protocol === Protocols.ANYTLS) {
                     this.applyAnyTLSDefaults();
+                } else if (this.inbound && this.inbound.protocol === Protocols.TSUBASA) {
+                    this.applyTsubasaDefaults();
                 }
                 if (this.inbound && this.inbound.canEnableReality && this.inbound.canEnableReality()) {
                     this.inbound.stream.security = 'reality';
@@ -464,6 +477,61 @@
                 this.inbound.stream.tls.certs[0].useFile = true;
                 this.inbound.stream.tls.certs[0].certFile = app.defaultCert;
                 this.inbound.stream.tls.certs[0].keyFile = app.defaultKey;
+                if (!this.singlePortMultiUser && !this.isEdit) {
+                    this.applyClientDefaultsOff();
+                }
+            },
+            async fetchTsubasaStatus() {
+                try {
+                    const msg = await HttpUtil.get('/panel/api/server/tsubasaStatus');
+                    if (msg && msg.success && msg.obj) {
+                        this.tsubasaInstalled = !!msg.obj.installed;
+                        this.tsubasaVersion = msg.obj.version || '';
+                        this.tsubasaInstalling = !!msg.obj.installing;
+                    }
+                } catch (e) {
+                    this.tsubasaInstalled = false;
+                }
+            },
+            onProtocolChange(newVal) {
+                if (newVal === Protocols.TSUBASA && !this.tsubasaInstalled) {
+                    this.promptInstallTsubasa();
+                    return;
+                }
+                this.inbound.protocol = newVal;
+            },
+            promptInstallTsubasa() {
+                this.$confirm({
+                    title: '未安装 Tsubasa 服务',
+                    content: '检测到当前服务器尚未安装 Tsubasa 服务，是否立即安装？安装完成后即可添加并管理 Tsubasa 入站及客户端。',
+                    class: themeSwitcher.currentTheme,
+                    okText: '立即安装',
+                    cancelText: '取消',
+                    onOk: async () => {
+                        this.tsubasaInstalling = true;
+                        try {
+                            const msg = await HttpUtil.post('/panel/api/server/installTsubasa');
+                            if (msg && msg.success) {
+                                this.tsubasaInstalled = !!(msg.obj ? msg.obj.installed : true);
+                                this.tsubasaVersion = msg.obj?.version || '';
+                                if (this.tsubasaInstalled) {
+                                    this.inbound.protocol = Protocols.TSUBASA;
+                                    this.applyTsubasaDefaults();
+                                }
+                            } else {
+                                throw new Error(msg?.msg || '安装失败');
+                            }
+                        } finally {
+                            this.tsubasaInstalling = false;
+                        }
+                    },
+                });
+            },
+            applyTsubasaDefaults() {
+                if (!this.inbound || this.inbound.protocol !== Protocols.TSUBASA) return;
+                if (!this.inbound.settings || !Array.isArray(this.inbound.settings.tsubasas)) {
+                    this.inbound.settings = new Inbound.TsubasaSettings(Protocols.TSUBASA);
+                }
                 if (!this.singlePortMultiUser && !this.isEdit) {
                     this.applyClientDefaultsOff();
                 }

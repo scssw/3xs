@@ -1,0 +1,66 @@
+{{define "form/tsubasa"}}
+<a-collapse activeKey="0" v-for="(client, index) in (inbound.settings.tsubasas || []).slice(0,1)" v-if="!isEdit">
+    <a-collapse-panel header='{{ i18n "pages.inbounds.client" }}'>
+        {{template "form/client" .}}
+    </a-collapse-panel>
+</a-collapse>
+<a-collapse v-else>
+    <a-collapse-panel :header="'{{ i18n "pages.client.clientCount"}} : ' + (inbound.settings.tsubasas || []).length">
+        <table width="100%">
+            <tr class="client-table-header">
+                <th>{{ i18n "pages.inbounds.email" }}</th>
+                <th>Password</th>
+                <th>Tunnel IP</th>
+            </tr>
+            <tr v-for="(client, index) in (inbound.settings.tsubasas || [])" :class="index % 2 == 1 ? 'client-table-odd-row' : ''">
+                <td>[[ client.email ]]</td>
+                <td>[[ client.password ]]</td>
+                <td>[[ client.tunnelIp || '自动分配' ]]</td>
+            </tr>
+        </table>
+    </a-collapse-panel>
+</a-collapse>
+<a-divider>Tsubasa 服务配置</a-divider>
+<a-form :colon="false" :label-col="{ md: {span:8} }" :wrapper-col="{ md: {span:14} }">
+    <a-form-item label="TUN 子网地址">
+        <a-input v-model.trim="inbound.settings.tunAddr" placeholder="10.9.0.1/24"></a-input>
+    </a-form-item>
+    <a-form-item label="TUN 网卡名称">
+        <a-input v-model.trim="inbound.settings.tunName" placeholder="留空自动分配（如 tsub1）"></a-input>
+    </a-form-item>
+    <a-form-item label="传输模式">
+        <a-select v-model="inbound.settings.transport" :dropdown-class-name="themeSwitcher.currentTheme">
+            <a-select-option value="udp">UDP (推荐)</a-select-option>
+            <a-select-option value="faketcp">Fake-TCP (防 UDP 封锁)</a-select-option>
+            <a-select-option value="auto">Auto (UDP + Fake-TCP 双监听)</a-select-option>
+        </a-select>
+    </a-form-item>
+    <a-form-item label="互联网网关 NAT">
+        <a-switch v-model="inbound.settings.gateway"></a-switch>
+    </a-form-item>
+    <a-form-item label="TCP 流模式 (Streams)">
+        <a-switch v-model="inbound.settings.streams"></a-switch>
+    </a-form-item>
+    <a-form-item label="前向纠错 (FEC)">
+        <a-switch v-model="inbound.settings.fec"></a-switch>
+    </a-form-item>
+    <a-form-item label="流量混淆 (Obfs)" v-if="!inbound.settings.look">
+        <a-switch v-model="inbound.settings.obfs"></a-switch>
+    </a-form-item>
+    <a-form-item label="协议伪装 (Look)">
+        <a-select v-model="inbound.settings.look" :dropdown-class-name="themeSwitcher.currentTheme">
+            <a-select-option value="">关闭 (使用 Obfs)</a-select-option>
+            <a-select-option value="quic">QUIC HTTP/3 伪装</a-select-option>
+        </a-select>
+    </a-form-item>
+    <a-form-item label="伪装回落目标" v-if="inbound.settings.look === 'quic'">
+        <a-input v-model.trim="inbound.settings.lookSite" placeholder="例如 www.cloudflare.com:443"></a-input>
+    </a-form-item>
+    <a-form-item label="端口范围 (可选)">
+        <a-input v-model.trim="inbound.settings.portRange" placeholder="留空单端口，如 15300-15307"></a-input>
+    </a-form-item>
+    <a-form-item label="最大带宽限制 (可选)">
+        <a-input v-model.trim="inbound.settings.maxRate" placeholder="例如 100M，留空不限速"></a-input>
+    </a-form-item>
+</a-form>
+{{end}}

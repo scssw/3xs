@@ -269,7 +269,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	// Secure client ID
 	for _, client := range clients {
 		switch inbound.Protocol {
-		case "trojan", "anytls":
+		case "trojan", "anytls", "tsubasa":
 			if client.Password == "" {
 				return inbound, false, common.NewError("empty client ID")
 			}
@@ -288,6 +288,22 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 		}
 	}
 
+	if inbound.Protocol == model.Tsubasa {
+		tsubasaSvc := &TsubasaService{}
+		if !tsubasaSvc.IsInstalled() {
+			return inbound, false, common.NewError("Tsubasa 服务未安装，请先安装 Tsubasa 服务")
+		}
+		if err := NormalizeTsubasaInboundSettings(inbound); err != nil {
+			return inbound, false, err
+		}
+	}
+
+	defer func() {
+		if err == nil && inbound.Protocol == model.Tsubasa {
+			_ = (&TsubasaService{}).SyncAll()
+		}
+	}()
+
 	db := database.GetDB()
 	tx := db.Begin()
 	defer func() {
@@ -300,6 +316,11 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 
 	err = tx.Save(inbound).Error
 	if err == nil {
+		if inbound.Protocol == model.Tsubasa {
+			if normErr := NormalizeTsubasaInboundSettings(inbound); normErr == nil {
+				_ = tx.Save(inbound).Error
+			}
+		}
 		if len(inbound.ClientStats) == 0 {
 			for _, client := range clients {
 				s.AddClientStat(tx, inbound.Id, &client)
@@ -310,7 +331,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	}
 
 	needRestart := false
-	if inbound.Enable {
+	if inbound.Enable && inbound.Protocol != model.Tsubasa {
 		s.xrayApi.Init(p.GetAPIPort())
 		inboundJson, err1 := json.MarshalIndent(inbound.GenXrayInboundConfig(), "", "  ")
 		if err1 != nil {
@@ -336,29 +357,26 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 func (s *InboundService) DelInbound(id int) (bool, error) {
 	db := database.GetDB()
 
-	var tag string
+	inbound, err := s.GetInbound(id)
+	if err != nil {
+		return false, err
+	}
+
 	needRestart := false
-	result := db.Model(model.Inbound{}).Select("tag").Where("id = ? and enable = ?", id, true).First(&tag)
-	if result.Error == nil {
+	if inbound.Enable && inbound.Protocol != model.Tsubasa {
 		s.xrayApi.Init(p.GetAPIPort())
-		err1 := s.xrayApi.DelInbound(tag)
+		err1 := s.xrayApi.DelInbound(inbound.Tag)
 		if err1 == nil {
-			logger.Debug("Inbound deleted by api:", tag)
+			logger.Debug("Inbound deleted by api:", inbound.Tag)
 		} else {
 			logger.Debug("Unable to delete inbound by api:", err1)
 			needRestart = true
 		}
 		s.xrayApi.Close()
-	} else {
-		logger.Debug("No enabled inbound founded to removing by api", tag)
 	}
 
 	// Delete client traffics of inbounds
-	err := db.Where("inbound_id = ?", id).Delete(xray.ClientTraffic{}).Error
-	if err != nil {
-		return false, err
-	}
-	inbound, err := s.GetInbound(id)
+	err = db.Where("inbound_id = ?", id).Delete(xray.ClientTraffic{}).Error
 	if err != nil {
 		return false, err
 	}
@@ -373,7 +391,11 @@ func (s *InboundService) DelInbound(id int) (bool, error) {
 		}
 	}
 
-	return needRestart, db.Delete(model.Inbound{}, id).Error
+	err = db.Delete(model.Inbound{}, id).Error
+	if err == nil && inbound.Protocol == model.Tsubasa {
+		_ = (&TsubasaService{}).SyncAll()
+	}
+	return needRestart, err
 }
 
 func (s *InboundService) GetInbound(id int) (*model.Inbound, error) {
@@ -404,6 +426,17 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	}
 
 	tag := oldInbound.Tag
+	if inbound.Protocol == model.Tsubasa {
+		if err := NormalizeTsubasaInboundSettings(inbound); err != nil {
+			return inbound, false, err
+		}
+	}
+
+	defer func() {
+		if err == nil && (inbound.Protocol == model.Tsubasa || oldInbound.Protocol == model.Tsubasa) {
+			_ = (&TsubasaService{}).SyncAll()
+		}
+	}()
 
 	db := database.GetDB()
 	tx := db.Begin()
@@ -500,28 +533,31 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	}
 
 	needRestart := false
-	s.xrayApi.Init(p.GetAPIPort())
-	if s.xrayApi.DelInbound(tag) == nil {
-		logger.Debug("Old inbound deleted by api:", tag)
-	}
-	if inbound.Enable {
-		inboundJson, err2 := json.MarshalIndent(oldInbound.GenXrayInboundConfig(), "", "  ")
-		if err2 != nil {
-			logger.Debug("Unable to marshal updated inbound config:", err2)
-			needRestart = true
-		} else {
-			err2 = s.xrayApi.AddInbound(inboundJson)
-			if err2 == nil {
-				logger.Debug("Updated inbound added by api:", oldInbound.Tag)
-			} else {
-				logger.Debug("Unable to update inbound by api:", err2)
+	if oldInbound.Protocol != model.Tsubasa {
+		s.xrayApi.Init(p.GetAPIPort())
+		if s.xrayApi.DelInbound(tag) == nil {
+			logger.Debug("Old inbound deleted by api:", tag)
+		}
+		if inbound.Enable {
+			inboundJson, err2 := json.MarshalIndent(oldInbound.GenXrayInboundConfig(), "", "  ")
+			if err2 != nil {
+				logger.Debug("Unable to marshal updated inbound config:", err2)
 				needRestart = true
+			} else {
+				err2 = s.xrayApi.AddInbound(inboundJson)
+				if err2 == nil {
+					logger.Debug("Updated inbound added by api:", oldInbound.Tag)
+				} else {
+					logger.Debug("Unable to update inbound by api:", err2)
+					needRestart = true
+				}
 			}
 		}
+		s.xrayApi.Close()
 	}
-	s.xrayApi.Close()
 
-	return inbound, needRestart, tx.Save(oldInbound).Error
+	err = tx.Save(oldInbound).Error
+	return inbound, needRestart, err
 }
 
 func (s *InboundService) updateClientTraffics(tx *gorm.DB, oldInbound *model.Inbound, newInbound *model.Inbound) error {
@@ -609,7 +645,7 @@ func (s *InboundService) AddInboundClient(data *model.Inbound) (bool, error) {
 	// Secure client ID
 	for _, client := range clients {
 		switch oldInbound.Protocol {
-		case "trojan", "anytls":
+		case "trojan", "anytls", "tsubasa":
 			if client.Password == "" {
 				return false, common.NewError("empty client ID")
 			}
@@ -645,6 +681,17 @@ func (s *InboundService) AddInboundClient(data *model.Inbound) (bool, error) {
 	}
 
 	oldInbound.Settings = string(newSettings)
+	if oldInbound.Protocol == model.Tsubasa {
+		if err := NormalizeTsubasaInboundSettings(oldInbound); err != nil {
+			return false, err
+		}
+	}
+
+	defer func() {
+		if err == nil && oldInbound.Protocol == model.Tsubasa {
+			_ = (&TsubasaService{}).SyncAll()
+		}
+	}()
 
 	db := database.GetDB()
 	tx := db.Begin()
@@ -658,6 +705,15 @@ func (s *InboundService) AddInboundClient(data *model.Inbound) (bool, error) {
 	}()
 
 	needRestart := false
+	if oldInbound.Protocol == model.Tsubasa {
+		for _, client := range clients {
+			if len(client.Email) > 0 {
+				s.AddClientStat(tx, data.Id, &client)
+			}
+		}
+		err = tx.Save(oldInbound).Error
+		return false, err
+	}
 	apiPort := 0
 	if p != nil {
 		apiPort = p.GetAPIPort()
@@ -722,7 +778,7 @@ func (s *InboundService) DelInboundClient(inboundId int, clientId string) (bool,
 	email := ""
 	client_key := "id"
 	switch oldInbound.Protocol {
-	case "trojan", "anytls":
+	case "trojan", "anytls", "tsubasa":
 		client_key = "password"
 	case "shadowsocks":
 		client_key = "email"
@@ -777,7 +833,7 @@ func (s *InboundService) DelInboundClient(inboundId int, clientId string) (bool,
 			logger.Error("Delete stats Data Error")
 			return false, err
 		}
-		if needApiDel && notDepleted {
+		if needApiDel && notDepleted && oldInbound.Protocol != model.Tsubasa {
 			s.xrayApi.Init(p.GetAPIPort())
 			err1 := s.xrayApi.RemoveUser(oldInbound.Tag, email)
 			if err1 == nil {
@@ -794,7 +850,11 @@ func (s *InboundService) DelInboundClient(inboundId int, clientId string) (bool,
 			s.xrayApi.Close()
 		}
 	}
-	return needRestart, db.Save(oldInbound).Error
+	err = db.Save(oldInbound).Error
+	if err == nil && oldInbound.Protocol == model.Tsubasa {
+		_ = (&TsubasaService{}).SyncAll()
+	}
+	return needRestart, err
 }
 
 func (s *InboundService) UpdateInboundClient(data *model.Inbound, clientId string) (bool, error) {
@@ -828,7 +888,7 @@ func (s *InboundService) UpdateInboundClient(data *model.Inbound, clientId strin
 	for index, oldClient := range oldClients {
 		oldClientId := ""
 		switch oldInbound.Protocol {
-		case "trojan", "anytls":
+		case "trojan", "anytls", "tsubasa":
 			oldClientId = oldClient.Password
 			newClientId = clients[0].Password
 		case "shadowsocks":
@@ -897,6 +957,18 @@ func (s *InboundService) UpdateInboundClient(data *model.Inbound, clientId strin
 	}
 
 	oldInbound.Settings = string(newSettings)
+	if oldInbound.Protocol == model.Tsubasa {
+		if err := NormalizeTsubasaInboundSettings(oldInbound); err != nil {
+			return false, err
+		}
+	}
+
+	defer func() {
+		if err == nil && oldInbound.Protocol == model.Tsubasa {
+			_ = (&TsubasaService{}).SyncAll()
+		}
+	}()
+
 	db := database.GetDB()
 	tx := db.Begin()
 
@@ -932,6 +1004,10 @@ func (s *InboundService) UpdateInboundClient(data *model.Inbound, clientId strin
 		}
 	}
 	needRestart := false
+	if oldInbound.Protocol == model.Tsubasa {
+		err = tx.Save(oldInbound).Error
+		return false, err
+	}
 	apiPort := 0
 	if p != nil {
 		apiPort = p.GetAPIPort()
@@ -1274,22 +1350,24 @@ func (s *InboundService) disableInvalidInbounds(tx *gorm.DB) (bool, int64, error
 		var tags []string
 		err := tx.Table("inbounds").
 			Select("inbounds.tag").
-			Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ?", now, true).
+			Where("protocol != ? and ((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ?", model.Tsubasa, now, true).
 			Scan(&tags).Error
 		if err != nil {
 			return false, 0, err
 		}
-		s.xrayApi.Init(p.GetAPIPort())
-		for _, tag := range tags {
-			err1 := s.xrayApi.DelInbound(tag)
-			if err1 == nil {
-				logger.Debug("Inbound disabled by api:", tag)
-			} else {
-				logger.Debug("Error in disabling inbound by api:", err1)
-				needRestart = true
+		if len(tags) > 0 {
+			s.xrayApi.Init(p.GetAPIPort())
+			for _, tag := range tags {
+				err1 := s.xrayApi.DelInbound(tag)
+				if err1 == nil {
+					logger.Debug("Inbound disabled by api:", tag)
+				} else {
+					logger.Debug("Error in disabling inbound by api:", err1)
+					needRestart = true
+				}
 			}
+			s.xrayApi.Close()
 		}
-		s.xrayApi.Close()
 	}
 
 	result := tx.Model(model.Inbound{}).
@@ -1313,19 +1391,17 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB) (bool, int64, error)
 		err := tx.Table("inbounds").
 			Select("inbounds.tag, client_traffics.email").
 			Joins("JOIN client_traffics ON inbounds.id = client_traffics.inbound_id").
-			Where("((client_traffics.total > 0 AND client_traffics.up + client_traffics.down >= client_traffics.total) OR (client_traffics.expiry_time > 0 AND client_traffics.expiry_time <= ?)) AND client_traffics.enable = ?", now, true).
+			Where("inbounds.protocol != ? AND ((client_traffics.total > 0 AND client_traffics.up + client_traffics.down >= client_traffics.total) OR (client_traffics.expiry_time > 0 AND client_traffics.expiry_time <= ?)) AND client_traffics.enable = ?", model.Tsubasa, now, true).
 			Scan(&results).Error
 		if err != nil {
 			return false, 0, err
 		}
-		s.xrayApi.Init(p.GetAPIPort())
-		for _, result := range results {
-			err1 := s.xrayApi.RemoveUser(result.Tag, result.Email)
-			if err1 == nil {
-				logger.Debug("Client disabled by api:", result.Email)
-			} else {
-				if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", result.Email)) {
-					logger.Debug("User is already disabled. Nothing to do more...")
+		if len(results) > 0 {
+			s.xrayApi.Init(p.GetAPIPort())
+			for _, result := range results {
+				err1 := s.xrayApi.RemoveUser(result.Tag, result.Email)
+				if err1 == nil {
+					logger.Debug("Client disabled by api:", result.Email)
 				} else {
 					if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", result.Email)) {
 						logger.Debug("User is already disabled. Nothing to do more...")
@@ -1335,8 +1411,8 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB) (bool, int64, error)
 					}
 				}
 			}
+			s.xrayApi.Close()
 		}
-		s.xrayApi.Close()
 	}
 	result := tx.Model(xray.ClientTraffic{}).
 		Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ?", now, true).
@@ -1484,7 +1560,7 @@ func (s *InboundService) SetClientTelegramUserID(trafficId int, tgId int64) (boo
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan", "anytls":
+			case "trojan", "anytls", "tsubasa":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
@@ -1572,7 +1648,7 @@ func (s *InboundService) ToggleClientEnableByEmail(clientEmail string) (bool, bo
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan", "anytls":
+			case "trojan", "anytls", "tsubasa":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
@@ -1655,7 +1731,7 @@ func (s *InboundService) ResetClientIpLimitByEmail(clientEmail string, count int
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan", "anytls":
+			case "trojan", "anytls", "tsubasa":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
@@ -1716,7 +1792,7 @@ func (s *InboundService) ResetClientExpiryTimeByEmail(clientEmail string, expiry
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan", "anytls":
+			case "trojan", "anytls", "tsubasa":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
@@ -1780,7 +1856,7 @@ func (s *InboundService) ResetClientTrafficLimitByEmail(clientEmail string, tota
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan", "anytls":
+			case "trojan", "anytls", "tsubasa":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
@@ -1851,39 +1927,41 @@ func (s *InboundService) ResetClientTraffic(id int, clientEmail string) (bool, e
 		if err != nil {
 			return false, err
 		}
-		clients, err := s.GetClients(inbound)
-		if err != nil {
-			return false, err
-		}
-		for _, client := range clients {
-			if client.Email == clientEmail && client.Enable {
-				s.xrayApi.Init(p.GetAPIPort())
-				cipher := ""
-				if string(inbound.Protocol) == "shadowsocks" {
-					var oldSettings map[string]any
-					err = json.Unmarshal([]byte(inbound.Settings), &oldSettings)
-					if err != nil {
-						return false, err
+		if inbound.Protocol != model.Tsubasa {
+			clients, err := s.GetClients(inbound)
+			if err != nil {
+				return false, err
+			}
+			for _, client := range clients {
+				if client.Email == clientEmail && client.Enable {
+					s.xrayApi.Init(p.GetAPIPort())
+					cipher := ""
+					if string(inbound.Protocol) == "shadowsocks" {
+						var oldSettings map[string]any
+						err = json.Unmarshal([]byte(inbound.Settings), &oldSettings)
+						if err != nil {
+							return false, err
+						}
+						cipher = oldSettings["method"].(string)
 					}
-					cipher = oldSettings["method"].(string)
+					err1 := s.xrayApi.AddUser(string(inbound.Protocol), inbound.Tag, map[string]any{
+						"email":    client.Email,
+						"id":       client.ID,
+						"auth":     client.Auth,
+						"security": client.Security,
+						"flow":     client.Flow,
+						"password": client.Password,
+						"cipher":   cipher,
+					})
+					if err1 == nil {
+						logger.Debug("Client enabled due to reset traffic:", clientEmail)
+					} else {
+						logger.Debug("Error in enabling client by api:", err1)
+						needRestart = true
+					}
+					s.xrayApi.Close()
+					break
 				}
-				err1 := s.xrayApi.AddUser(string(inbound.Protocol), inbound.Tag, map[string]any{
-					"email":    client.Email,
-					"id":       client.ID,
-					"auth":     client.Auth,
-					"security": client.Security,
-					"flow":     client.Flow,
-					"password": client.Password,
-					"cipher":   cipher,
-				})
-				if err1 == nil {
-					logger.Debug("Client enabled due to reset traffic:", clientEmail)
-				} else {
-					logger.Debug("Error in enabling client by api:", err1)
-					needRestart = true
-				}
-				s.xrayApi.Close()
-				break
 			}
 		}
 	}
@@ -1897,6 +1975,7 @@ func (s *InboundService) ResetClientTraffic(id int, clientEmail string) (bool, e
 	if err != nil {
 		return false, err
 	}
+	_ = (&TsubasaService{}).SyncAll()
 
 	return needRestart, nil
 }
@@ -2265,7 +2344,7 @@ func (s *InboundService) MigrationRequirements() {
 
 	// Fix inbounds based problems
 	var inbounds []*model.Inbound
-	err = tx.Model(model.Inbound{}).Where("protocol IN (?)", []string{"vmess", "vless", "trojan", "shadowsocks", "hysteria", "hysteria2", "anytls"}).Find(&inbounds).Error
+	err = tx.Model(model.Inbound{}).Where("protocol IN (?)", []string{"vmess", "vless", "trojan", "shadowsocks", "hysteria", "hysteria2", "anytls", "tsubasa"}).Find(&inbounds).Error
 	if err != nil && err != gorm.ErrRecordNotFound {
 		return
 	}
@@ -2428,7 +2507,23 @@ func (s *InboundService) MigrateDB() {
 }
 
 func (s *InboundService) GetOnlineClients() []string {
-	return p.GetOnlineClients()
+	var merged []string
+	seen := map[string]bool{}
+	if p != nil {
+		for _, c := range p.GetOnlineClients() {
+			if !seen[c] {
+				seen[c] = true
+				merged = append(merged, c)
+			}
+		}
+	}
+	for _, c := range (&TsubasaService{}).GetOnlineClients() {
+		if !seen[c] {
+			seen[c] = true
+			merged = append(merged, c)
+		}
+	}
+	return merged
 }
 
 func (s *InboundService) GetClientsLastOnline() (map[string]int64, error) {

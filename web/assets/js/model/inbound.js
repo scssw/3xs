@@ -5,6 +5,7 @@ const Protocols = {
     SHADOWSOCKS: 'shadowsocks',
     HYSTERIA: 'hysteria',
     ANYTLS: 'anytls',
+    TSUBASA: 'tsubasa',
     TUNNEL: 'tunnel',
     MIXED: 'mixed',
     HTTP: 'http',
@@ -1549,6 +1550,7 @@ class Inbound extends XrayCommonClass {
             case Protocols.SHADOWSOCKS: return this.isSSMultiUser ? this.settings.shadowsockses : null;
             case Protocols.HYSTERIA: return this.settings.hysterias;
             case Protocols.ANYTLS: return this.settings.anytlses;
+            case Protocols.TSUBASA: return this.settings.tsubasas;
             default: return null;
         }
     }
@@ -2160,6 +2162,60 @@ class Inbound extends XrayCommonClass {
         return url.toString();
     }
 
+    genTsubasaLink(address = '', port = this.port, remark = '', client = {}) {
+        const formattedAddress = address.includes(':') && !address.startsWith('[') ? `[${address}]` : address;
+        const password = client?.password || '';
+        const params = new Map();
+        const s = this.settings || {};
+        if (client?.tunnelIp) params.set('ip', client.tunnelIp);
+        if (s.fec !== false) params.set('fec', '1');
+        if (s.look) {
+            params.set('look', s.look);
+            if (s.lookSite) params.set('sni', s.lookSite.split(':')[0]);
+        } else if (s.obfs !== false) {
+            params.set('obfs', '1');
+        }
+        if (s.streams !== false) params.set('streams', '1');
+        if (s.transport && s.transport !== 'udp') params.set('transport', s.transport);
+        const query = Array.from(params.entries())
+            .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+            .join('&');
+        const hash = remark ? `#${encodeURIComponent(remark)}` : '';
+        return `tsubasa://${encodeURIComponent(password)}@${formattedAddress}:${port}${query ? '?' + query : ''}${hash}`;
+    }
+
+    genTsubasaClientConfig(address = '', port = this.port, remark = '', client = {}) {
+        const host = address || location.hostname;
+        const s = this.settings || {};
+        const name = (remark || 'vps').replace(/[^a-zA-Z0-9_-]/g, '_') || 'vps';
+        const tunIp = client?.tunnelIp || '10.9.0.2';
+        const prefixLen = (s.tunAddr && s.tunAddr.includes('/')) ? s.tunAddr.split('/')[1] : '24';
+        const listenTarget = s.portRange ? `${host}:${s.portRange}` : `${host}:${port}`;
+        const lines = [
+            `# Tsubasa / yamabiko.toml (${client?.email || remark || 'client'})`,
+            `password = "${client?.password || ''}"`,
+            `exits    = ["${name}=${listenTarget}"]`,
+            `tun-addr = "${tunIp}/${prefixLen}"`,
+            `# 无管理员权限时可注释 tun-addr 并启用:`,
+            `# socks-listen = "127.0.0.1:1080"`,
+            ``,
+            `[fec]`,
+            `enabled = ${s.fec !== false}`,
+        ];
+        if (s.look) {
+            lines.push(``, `look = "${s.look}"`);
+            if (s.lookSite) {
+                lines.push(`look-name = "${s.lookSite.split(':')[0]}"`);
+            }
+        } else {
+            lines.push(``, `[obfs]`, `enabled = ${s.obfs !== false}`);
+        }
+        if (s.transport && s.transport !== 'udp') {
+            lines.push(``, `transport = "${s.transport}"`);
+        }
+        return lines.join('\n');
+    }
+
     getWireguardLink(address, port, remark, peerId) {
         let txt = `[Interface]\n`
         txt += `PrivateKey = ${this.settings.peers[peerId].privateKey}\n`
@@ -2196,6 +2252,8 @@ class Inbound extends XrayCommonClass {
                 return this.genHysteriaLink(address, port, remark, client.auth.length > 0 ? client.auth : this.stream.hysteria.auth);
             case Protocols.ANYTLS:
                 return this.genAnyTLSLink(address, port, forceTls, remark, client.password);
+            case Protocols.TSUBASA:
+                return this.genTsubasaLink(address, port, remark, client);
             default: return '';
         }
     }
@@ -2311,6 +2369,7 @@ Inbound.Settings = class extends XrayCommonClass {
             case Protocols.SHADOWSOCKS: return new Inbound.ShadowsocksSettings(protocol);
             case Protocols.HYSTERIA: return new Inbound.HysteriaSettings(protocol);
             case Protocols.ANYTLS: return new Inbound.AnyTLSSettings(protocol);
+            case Protocols.TSUBASA: return new Inbound.TsubasaSettings(protocol);
             case Protocols.TUNNEL: return new Inbound.TunnelSettings(protocol);
             case Protocols.MIXED: return new Inbound.MixedSettings(protocol);
             case Protocols.HTTP: return new Inbound.HttpSettings(protocol);
@@ -2328,6 +2387,7 @@ Inbound.Settings = class extends XrayCommonClass {
             case Protocols.SHADOWSOCKS: return Inbound.ShadowsocksSettings.fromJson(json);
             case Protocols.HYSTERIA: return Inbound.HysteriaSettings.fromJson(json);
             case Protocols.ANYTLS: return Inbound.AnyTLSSettings.fromJson(json);
+            case Protocols.TSUBASA: return Inbound.TsubasaSettings.fromJson(json);
             case Protocols.TUNNEL: return Inbound.TunnelSettings.fromJson(json);
             case Protocols.MIXED: return Inbound.MixedSettings.fromJson(json);
             case Protocols.HTTP: return Inbound.HttpSettings.fromJson(json);
@@ -3150,6 +3210,185 @@ Inbound.AnyTLSSettings.AnyTLS = class extends XrayCommonClass {
         return new Inbound.AnyTLSSettings.AnyTLS(
             json.password,
             json.email,
+            json.limitIp,
+            json.totalGB,
+            json.expiryTime,
+            json.enable,
+            json.tgId,
+            json.subId,
+            json.comment,
+            json.reset,
+            json.created_at,
+            json.updated_at,
+        );
+    }
+
+    get _expiryTime() {
+        if (this.expiryTime === 0 || this.expiryTime === "") {
+            return null;
+        }
+        if (this.expiryTime < 0) {
+            return this.expiryTime / -86400000;
+        }
+        return moment(this.expiryTime);
+    }
+
+    set _expiryTime(t) {
+        if (t == null || t === "") {
+            this.expiryTime = 0;
+        } else {
+            this.expiryTime = t.valueOf();
+        }
+    }
+
+    get _totalGB() {
+        return NumberFormatter.toFixed(this.totalGB / SizeFormatter.ONE_GB, 2);
+    }
+
+    set _totalGB(gb) {
+        this.totalGB = NumberFormatter.toFixed(gb * SizeFormatter.ONE_GB, 0);
+    }
+};
+
+Inbound.TsubasaSettings = class extends Inbound.Settings {
+    constructor(
+        protocol,
+        tsubasas = [new Inbound.TsubasaSettings.Tsubasa()],
+        tunAddr = '10.9.0.1/24',
+        tunName = '',
+        tunMtu = 1380,
+        gateway = true,
+        streams = true,
+        fec = true,
+        obfs = true,
+        obfsPrefix = 'none',
+        look = '',
+        lookSite = '',
+        transport = 'udp',
+        portRange = '',
+        maxRate = '',
+        tcpListen = '',
+        idle = '2m',
+    ) {
+        super(protocol);
+        this.tsubasas = tsubasas;
+        this.tunAddr = tunAddr;
+        this.tunName = tunName;
+        this.tunMtu = tunMtu;
+        this.gateway = gateway;
+        this.streams = streams;
+        this.fec = fec;
+        this.obfs = obfs;
+        this.obfsPrefix = obfsPrefix;
+        this.look = look;
+        this.lookSite = lookSite;
+        this.transport = transport;
+        this.portRange = portRange;
+        this.maxRate = maxRate;
+        this.tcpListen = tcpListen;
+        this.idle = idle;
+    }
+
+    static fromJson(json = {}) {
+        const rawClients = json.clients || [];
+        return new Inbound.TsubasaSettings(
+            Protocols.TSUBASA,
+            rawClients.map(client => Inbound.TsubasaSettings.Tsubasa.fromJson(client)),
+            json.tunAddr || '10.9.0.1/24',
+            json.tunName || '',
+            json.tunMtu || 1380,
+            json.gateway !== undefined ? json.gateway : true,
+            json.streams !== undefined ? json.streams : true,
+            json.fec !== undefined ? json.fec : true,
+            json.obfs !== undefined ? json.obfs : true,
+            json.obfsPrefix || 'none',
+            json.look || '',
+            json.lookSite || '',
+            json.transport || 'udp',
+            json.portRange || '',
+            json.maxRate || '',
+            json.tcpListen || '',
+            json.idle || '2m',
+        );
+    }
+
+    toJson() {
+        return {
+            clients: Inbound.TsubasaSettings.toJsonArray(this.tsubasas),
+            tunAddr: this.tunAddr || '10.9.0.1/24',
+            tunName: this.tunName || '',
+            tunMtu: this.tunMtu || 1380,
+            gateway: this.gateway !== false,
+            streams: this.streams !== false,
+            fec: this.fec !== false,
+            obfs: this.look ? false : (this.obfs !== false),
+            obfsPrefix: this.obfsPrefix || 'none',
+            look: this.look || '',
+            lookSite: this.lookSite || '',
+            transport: this.transport || 'udp',
+            portRange: this.portRange || '',
+            maxRate: this.maxRate || '',
+            tcpListen: this.tcpListen || '',
+            idle: this.idle || '2m',
+        };
+    }
+};
+
+Inbound.TsubasaSettings.Tsubasa = class extends XrayCommonClass {
+    constructor(
+        password = RandomUtil.randomSeq(16),
+        email = RandomUtil.randomLowerAndNum(8),
+        tunnelIp = '',
+        limitIp = 0,
+        totalGB = 0,
+        expiryTime = 0,
+        enable = true,
+        tgId = '',
+        subId = RandomUtil.randomLowerAndNum(16),
+        comment = '',
+        reset = 0,
+        created_at = undefined,
+        updated_at = undefined,
+    ) {
+        super();
+        this.password = password;
+        this.email = email;
+        this.tunnelIp = tunnelIp;
+        this.limitIp = limitIp;
+        this.totalGB = totalGB;
+        this.expiryTime = expiryTime;
+        this.enable = enable;
+        this.tgId = tgId;
+        this.subId = subId;
+        this.comment = comment;
+        this.reset = reset;
+        this.created_at = created_at;
+        this.updated_at = updated_at;
+    }
+
+    toJson() {
+        return {
+            password: this.password,
+            email: this.email,
+            tunnelIp: this.tunnelIp || '',
+            limitIp: this.limitIp,
+            totalGB: this.totalGB,
+            expiryTime: this.expiryTime,
+            enable: this.enable,
+            tgId: this.tgId,
+            subId: this.subId,
+            comment: this.comment,
+            reset: this.reset,
+            created_at: this.created_at,
+            updated_at: this.updated_at,
+        };
+    }
+
+    static fromJson(json = {}) {
+        return new Inbound.TsubasaSettings.Tsubasa(
+            json.password,
+            json.email,
+            json.tunnelIp || '',
             json.limitIp,
             json.totalGB,
             json.expiryTime,

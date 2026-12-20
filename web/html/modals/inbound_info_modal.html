@@ -97,7 +97,7 @@
         </table>
       </template>
     </a-col>
-    <template v-if="dbInbound.hasLink()">
+    <template v-if="dbInbound.hasLink() && !dbInbound.isTsubasa">
       {{ i18n "security" }}
       <a-tag :color="inbound.stream.security == 'none' ? 'red' : 'green'">[[ inbound.stream.security ]]</a-tag>
       <br />
@@ -415,6 +415,30 @@
           </td>
         </tr>
       </table>
+      <table v-if="dbInbound.isTsubasa" class="tr-info-table">
+        <tr class="client-table-odd-row">
+          <td>TUN 子网</td>
+          <td><a-tag color="cyan">[[ inbound.settings.tunAddr ]]</a-tag></td>
+        </tr>
+        <tr>
+          <td>传输模式</td>
+          <td><a-tag color="green">[[ inbound.settings.transport || 'udp' ]]</a-tag></td>
+        </tr>
+        <tr class="client-table-odd-row" v-if="infoModal.clientSettings">
+          <td>客户端 Tunnel IP</td>
+          <td><a-tag color="blue">[[ infoModal.clientSettings.tunnelIp || '自动分配' ]]</a-tag></td>
+        </tr>
+        <tr v-if="infoModal.clientSettings">
+          <td colspan="2">
+            <a-divider>yamabiko.toml 客户端配置</a-divider>
+            <a-button size="small" type="primary" icon="copy" style="margin-bottom: 8px;"
+              @click="copy(inbound.genTsubasaClientConfig(dbInbound.address, dbInbound.port, dbInbound.remark, infoModal.clientSettings))">
+              复制 yamabiko.toml
+            </a-button>
+            <pre style="white-space: pre-wrap; word-break: break-all; padding: 10px; border-radius: 6px; background: rgba(0,0,0,0.06); font-size: 12px;">[[ inbound.genTsubasaClientConfig(dbInbound.address, dbInbound.port, dbInbound.remark, infoModal.clientSettings) ]]</pre>
+          </td>
+        </tr>
+      </table>
       <table v-if="dbInbound.isWireguard" class="tr-info-table">
         <tr class="client-table-odd-row">
           <td>{{ i18n "pages.xray.wireguard.secretKey" }}</td>
@@ -521,7 +545,8 @@
           Protocols.TROJAN, 
           Protocols.SHADOWSOCKS,
           Protocols.HYSTERIA,
-          Protocols.ANYTLS
+          Protocols.ANYTLS,
+          Protocols.TSUBASA
         ].includes(this.inbound.protocol)
       ) {
         if (app.ipLimitEnable && this.clientSettings.limitIp) {

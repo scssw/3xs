@@ -15,6 +15,7 @@ import (
 type XrayTrafficJob struct {
 	settingService  service.SettingService
 	xrayService     service.XrayService
+	tsubasaService  service.TsubasaService
 	inboundService  service.InboundService
 	outboundService service.OutboundService
 }
@@ -26,13 +27,25 @@ func NewXrayTrafficJob() *XrayTrafficJob {
 
 // Run collects traffic statistics from Xray and updates the database, triggering restart if needed.
 func (j *XrayTrafficJob) Run() {
-	if !j.xrayService.IsXrayRunning() {
+	var (
+		traffics       []*xray.Traffic
+		clientTraffics []*xray.ClientTraffic
+	)
+	if j.xrayService.IsXrayRunning() {
+		xTraffics, xClientTraffics, err := j.xrayService.GetXrayTraffic()
+		if err == nil {
+			traffics = append(traffics, xTraffics...)
+			clientTraffics = append(clientTraffics, xClientTraffics...)
+		}
+	}
+	tTraffics, tClientTraffics, _ := j.tsubasaService.GetTraffic()
+	traffics = append(traffics, tTraffics...)
+	clientTraffics = append(clientTraffics, tClientTraffics...)
+
+	if !j.xrayService.IsXrayRunning() && !j.tsubasaService.IsInstalled() {
 		return
 	}
-	traffics, clientTraffics, err := j.xrayService.GetXrayTraffic()
-	if err != nil {
-		return
-	}
+
 	err, needRestart0 := j.inboundService.AddTraffic(traffics, clientTraffics)
 	if err != nil {
 		logger.Warning("add inbound traffic failed:", err)
@@ -48,6 +61,12 @@ func (j *XrayTrafficJob) Run() {
 	}
 	if needRestart0 || needRestart1 {
 		j.xrayService.SetToNeedRestart()
+	}
+	// Always sync Tsubasa after traffic/expiry evaluation so expired or over-quota clients/inbounds stop promptly.
+	if j.tsubasaService.IsInstalled() {
+		if err := j.tsubasaService.SyncAll(); err != nil {
+			logger.Warning("sync tsubasa failed:", err)
+		}
 	}
 
 	// Get online clients and last online map for real-time status updates

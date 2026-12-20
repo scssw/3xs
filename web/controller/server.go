@@ -22,6 +22,7 @@ type ServerController struct {
 
 	serverService  service.ServerService
 	settingService service.SettingService
+	tsubasaService service.TsubasaService
 
 	lastStatus *service.Status
 
@@ -62,6 +63,9 @@ func (a *ServerController) initRouter(g *gin.RouterGroup) {
 	g.POST("/getNewEchCert", a.getNewEchCert)
 	g.POST("/scanRealityTarget", a.scanRealityTarget)
 	g.POST("/scanRealityTargets", a.scanRealityTargets)
+	g.GET("/tsubasaStatus", a.getTsubasaStatus)
+	g.POST("/installTsubasa", a.installTsubasa)
+	g.POST("/restartTsubasa", a.restartTsubasa)
 }
 
 // refreshStatus updates the cached server status and collects CPU history.
@@ -384,4 +388,28 @@ func (a *ServerController) scanRealityTargets(c *gin.Context) {
 		return
 	}
 	jsonObj(c, res, nil)
+}
+
+// getTsubasaStatus returns installation and runtime status of the Tsubasa service.
+func (a *ServerController) getTsubasaStatus(c *gin.Context) {
+	jsonObj(c, a.tsubasaService.GetStatus(), nil)
+}
+
+// installTsubasa downloads/builds and installs the Tsubasa service binary on the server.
+func (a *ServerController) installTsubasa(c *gin.Context) {
+	status, err := a.tsubasaService.Install()
+	if err != nil {
+		jsonMsg(c, "安装 Tsubasa 服务失败", err)
+		return
+	}
+	jsonMsgObj(c, "Tsubasa 服务安装成功", status, nil)
+}
+
+// restartTsubasa restarts/syncs all enabled Tsubasa inbounds.
+func (a *ServerController) restartTsubasa(c *gin.Context) {
+	if err := a.tsubasaService.RestartAll(); err != nil {
+		jsonMsg(c, "重启 Tsubasa 服务失败", err)
+		return
+	}
+	jsonMsgObj(c, "Tsubasa 服务已重启", a.tsubasaService.GetStatus(), nil)
 }

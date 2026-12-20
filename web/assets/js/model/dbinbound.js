@@ -59,6 +59,10 @@ class DBInbound {
         return this.protocol === Protocols.ANYTLS;
     }
 
+    get isTsubasa() {
+        return this.protocol === Protocols.TSUBASA;
+    }
+
     get isMixed() {
         return this.protocol === Protocols.MIXED;
     }
@@ -134,6 +138,7 @@ class DBInbound {
             case Protocols.TROJAN:
             case Protocols.HYSTERIA:
             case Protocols.ANYTLS:
+            case Protocols.TSUBASA:
                 return true;
             case Protocols.SHADOWSOCKS:
                 return this.toInbound().isSSMultiUser;
@@ -150,6 +155,7 @@ class DBInbound {
             case Protocols.SHADOWSOCKS:
             case Protocols.HYSTERIA:
             case Protocols.ANYTLS:
+            case Protocols.TSUBASA:
                 return true;
             default:
                 return false;

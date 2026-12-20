@@ -1,0 +1,86 @@
+package service
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v2/database/model"
+	"github.com/mhsanaei/3x-ui/v2/xray"
+)
+
+func TestNormalizeAndBuildTsubasaTOMLs(t *testing.T) {
+	inbound := &model.Inbound{
+		Id:       3,
+		Port:     15300,
+		Listen:   "0.0.0.0",
+		Protocol: model.Tsubasa,
+		Enable:   true,
+		Settings: `{
+			"tunAddr": "10.9.3.1/24",
+			"fec": true,
+			"obfs": true,
+			"streams": true,
+			"gateway": true,
+			"clients": [
+				{"email": "Y3:15300-12.20", "password": "pw-active-1", "enable": true},
+				{"email": "expired@user", "password": "pw-expired-2", "enable": true, "expiryTime": 1000},
+				{"email": "disabled@user", "password": "pw-disabled-3", "enable": false},
+				{"email": "quota@user", "password": "pw-quota-4", "enable": true, "totalGB": 1000}
+			]
+		}`,
+		ClientStats: []xray.ClientTraffic{
+			{Email: "Y3:15300-12.20", Enable: true, Up: 100, Down: 200, Total: 10000},
+			{Email: "quota@user", Enable: false, Up: 800, Down: 300, Total: 1000},
+		},
+	}
+
+	if err := NormalizeTsubasaInboundSettings(inbound); err != nil {
+		t.Fatalf("NormalizeTsubasaInboundSettings failed: %v", err)
+	}
+
+	var parsed TsubasaInboundSettings
+	if err := json.Unmarshal([]byte(inbound.Settings), &parsed); err != nil {
+		t.Fatalf("unmarshal normalized settings: %v", err)
+	}
+	if parsed.Clients[0].TunnelIP != "10.9.3.2" || parsed.Clients[1].TunnelIP != "10.9.3.3" {
+		t.Fatalf("unexpected auto-assigned tunnel IPs: %+v", parsed.Clients)
+	}
+
+	exitToml, peersToml, activeCount, err := buildTsubasaTOMLs(inbound, "/etc/tsubasa/xui/peers-3.toml")
+	if err != nil {
+		t.Fatalf("buildTsubasaTOMLs failed: %v", err)
+	}
+	if activeCount != 1 {
+		t.Fatalf("expected exactly 1 active client, got %d\npeers:\n%s", activeCount, peersToml)
+	}
+	if !strings.Contains(peersToml, `email = "Y3:15300-12.20"`) || !strings.Contains(peersToml, `password = "pw-active-1"`) {
+		t.Fatalf("missing active client in peers.toml:\n%s", peersToml)
+	}
+	if strings.Contains(peersToml, "pw-expired-2") || strings.Contains(peersToml, "pw-disabled-3") || strings.Contains(peersToml, "pw-quota-4") {
+		t.Fatalf("inactive client leaked into peers.toml:\n%s", peersToml)
+	}
+	if !strings.Contains(exitToml, `listen = ":15300"`) || !strings.Contains(exitToml, `tun = "tsub3"`) {
+		t.Fatalf("unexpected exit.toml:\n%s", exitToml)
+	}
+
+	// Inbound expiry should yield 0 active clients
+	inbound.ExpiryTime = time.Now().Add(-time.Minute).Unix() * 1000
+	_, _, activeCount, err = buildTsubasaTOMLs(inbound, "/etc/tsubasa/xui/peers-3.toml")
+	if err != nil || activeCount != 0 {
+		t.Fatalf("expired inbound should yield 0 active clients, got %d err=%v", activeCount, err)
+	}
+}
+
+func TestNormalizeTsubasaRejectsDuplicatePassword(t *testing.T) {
+	inbound := &model.Inbound{
+		Id:       1,
+		Port:     15300,
+		Protocol: model.Tsubasa,
+		Settings: `{"clients":[{"email":"a","password":"same","enable":true},{"email":"b","password":"same","enable":true}]}`,
+	}
+	if err := NormalizeTsubasaInboundSettings(inbound); err == nil {
+		t.Fatal("expected error on duplicate client password")
+	}
+}

@@ -25,10 +25,15 @@ const (
 	Hysteria    Protocol = "hysteria"
 	Hysteria2   Protocol = "hysteria2"
 	AnyTLS      Protocol = "anytls"
+	Tsubasa     Protocol = "tsubasa"
 )
 
 func IsHysteria(p Protocol) bool {
 	return p == Hysteria || p == Hysteria2
+}
+
+func IsTsubasa(p Protocol) bool {
+	return p == Tsubasa
 }
 
 // User represents a user account in the 3x-ui panel.
@@ -148,6 +153,7 @@ type Client struct {
 	ID         string `json:"id"`                           // Unique client identifier
 	Security   string `json:"security"`                     // Security method (e.g., "auto", "aes-128-gcm")
 	Password   string `json:"password"`                     // Client password
+	TunnelIP   string `json:"tunnelIp,omitempty"`           // Tunnel IP address (Tsubasa)
 	Auth       string `json:"auth,omitempty"`               // Auth password (Hysteria)
 	Flow       string `json:"flow"`                         // Flow control (XTLS)
 	Email      string `json:"email"`                        // Client email identifier

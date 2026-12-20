@@ -72,7 +72,7 @@ func (s *ClientService) GetInboundOptions() ([]InboundBrief, error) {
 	db := database.GetDB()
 	var inbounds []*model.Inbound
 	err := db.Model(&model.Inbound{}).
-		Where("protocol IN ('vmess','vless','trojan','shadowsocks','hysteria','hysteria2','anytls')").
+		Where("protocol IN ('vmess','vless','trojan','shadowsocks','hysteria','hysteria2','anytls','tsubasa')").
 		Order("id DESC").
 		Find(&inbounds).Error
 	if err != nil && err != gorm.ErrRecordNotFound {
@@ -361,7 +361,7 @@ func (s *ClientService) AddClient(client *model.Client, inboundIds []int) (bool,
 			if clientCopy.ID == "" {
 				clientCopy.ID = uuid.NewString()
 			}
-		case model.Trojan, model.Shadowsocks, model.AnyTLS:
+		case model.Trojan, model.Shadowsocks, model.AnyTLS, model.Tsubasa:
 			if clientCopy.Password == "" {
 				clientCopy.Password = random.Seq(10)
 			}
@@ -385,13 +385,20 @@ func (s *ClientService) AddClient(client *model.Client, inboundIds []int) (bool,
 		}
 
 		inbound.Settings = string(newSettings)
+		if inbound.Protocol == model.Tsubasa {
+			if normErr := NormalizeTsubasaInboundSettings(inbound); normErr != nil {
+				return false, normErr
+			}
+		}
 		if err := db.Save(inbound).Error; err != nil {
 			logger.Errorf("AddClient: failed to save inbound %d: %v", inId, err)
 			continue
 		}
 
-		// Add user via Xray API if enabled
-		if client.Enable && inbound.Enable {
+		// Add user via Xray API if enabled (skip external Tsubasa protocol)
+		if inbound.Protocol == model.Tsubasa {
+			_ = (&TsubasaService{}).SyncAll()
+		} else if client.Enable && inbound.Enable {
 			if apiPort > 0 {
 				s.xrayApi.Init(apiPort)
 				cipher := ""
@@ -539,7 +546,9 @@ func (s *ClientService) UpdateClient(oldEmail string, client *model.Client, targ
 			inbound.Settings = string(newSettings)
 			_ = db.Save(inbound).Error
 
-			if apiPort > 0 {
+			if inbound.Protocol == model.Tsubasa {
+				_ = (&TsubasaService{}).SyncAll()
+			} else if apiPort > 0 {
 				s.xrayApi.Init(apiPort)
 				_ = s.xrayApi.RemoveUser(inbound.Tag, oldEmail)
 				s.xrayApi.Close()
@@ -575,9 +584,16 @@ func (s *ClientService) UpdateClient(oldEmail string, client *model.Client, targ
 
 			newSettings, _ := json.MarshalIndent(settings, "", "  ")
 			inbound.Settings = string(newSettings)
+			if inbound.Protocol == model.Tsubasa {
+				if normErr := NormalizeTsubasaInboundSettings(inbound); normErr != nil {
+					return false, normErr
+				}
+			}
 			_ = db.Save(inbound).Error
 
-			if apiPort > 0 {
+			if inbound.Protocol == model.Tsubasa {
+				_ = (&TsubasaService{}).SyncAll()
+			} else if apiPort > 0 {
 				s.xrayApi.Init(apiPort)
 				_ = s.xrayApi.RemoveUser(inbound.Tag, oldEmail)
 				if clientCopy.Enable && inbound.Enable {
@@ -632,9 +648,16 @@ func (s *ClientService) UpdateClient(oldEmail string, client *model.Client, targ
 
 			newSettings, _ := json.MarshalIndent(settings, "", "  ")
 			inbound.Settings = string(newSettings)
+			if inbound.Protocol == model.Tsubasa {
+				if normErr := NormalizeTsubasaInboundSettings(inbound); normErr != nil {
+					return false, normErr
+				}
+			}
 			_ = db.Save(inbound).Error
 
-			if clientCopy.Enable && inbound.Enable {
+			if inbound.Protocol == model.Tsubasa {
+				_ = (&TsubasaService{}).SyncAll()
+			} else if clientCopy.Enable && inbound.Enable {
 				if apiPort > 0 {
 					s.xrayApi.Init(apiPort)
 					cipher := ""
@@ -742,7 +765,9 @@ func (s *ClientService) DeleteClient(email string) (bool, error) {
 			inbound.Settings = string(newSettings)
 			_ = db.Save(inbound).Error
 
-			if apiPort > 0 {
+			if inbound.Protocol == model.Tsubasa {
+				_ = (&TsubasaService{}).SyncAll()
+			} else if apiPort > 0 {
 				s.xrayApi.Init(apiPort)
 				err1 := s.xrayApi.RemoveUser(inbound.Tag, email)
 				if err1 != nil && !strings.Contains(err1.Error(), "not found") {

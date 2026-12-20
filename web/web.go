@@ -102,6 +102,7 @@ type Server struct {
 	ws    *controller.WebSocketController
 
 	xrayService    service.XrayService
+	tsubasaService service.TsubasaService
 	settingService service.SettingService
 	tgbotService   service.Tgbot
 
@@ -302,6 +303,13 @@ func (s *Server) startTask() {
 	// Check whether xray is running every second
 	s.cron.AddJob("@every 1s", job.NewCheckXrayRunningJob())
 
+	// Sync Tsubasa inbounds on startup if installed
+	if s.tsubasaService.IsInstalled() {
+		if err := s.tsubasaService.SyncAll(); err != nil {
+			logger.Warning("start tsubasa inbounds failed:", err)
+		}
+	}
+
 	// Check if xray needs to be restarted every 30 seconds
 	s.cron.AddFunc("@every 30s", func() {
 		if s.xrayService.IsNeedRestartAndSetFalse() {
@@ -454,6 +462,7 @@ func (s *Server) Start() (err error) {
 // Stop gracefully shuts down the web server, stops Xray, cron jobs, and Telegram bot.
 func (s *Server) Stop() error {
 	s.cancel()
+	s.tsubasaService.StopAll()
 	s.xrayService.StopXray()
 	if s.cron != nil {
 		s.cron.Stop()

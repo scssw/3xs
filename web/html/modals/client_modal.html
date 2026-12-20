@@ -63,6 +63,7 @@
             switch (protocol) {
                 case Protocols.TROJAN:
                 case Protocols.ANYTLS:
+                case Protocols.TSUBASA:
                     return client.password;
                 case Protocols.SHADOWSOCKS: return client.email;
                 case Protocols.HYSTERIA: return client.auth;
@@ -77,6 +78,7 @@
                 case Protocols.SHADOWSOCKS: return clients.push(new Inbound.ShadowsocksSettings.Shadowsocks(clients[0].method, RandomUtil.randomShadowsocksPassword(inbound.settings.method)));
                 case Protocols.HYSTERIA: return clients.push(new Inbound.HysteriaSettings.Hysteria());
                 case Protocols.ANYTLS: return clients.push(new Inbound.AnyTLSSettings.AnyTLS());
+                case Protocols.TSUBASA: return clients.push(new Inbound.TsubasaSettings.Tsubasa());
                 default: return null;
             }
         },

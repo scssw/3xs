@@ -15,7 +15,7 @@
         </template>
         <a-input v-model.trim="client.email"></a-input>
     </a-form-item>
-    <a-form-item v-if="inbound.protocol === Protocols.TROJAN || inbound.protocol === Protocols.SHADOWSOCKS || inbound.protocol === Protocols.ANYTLS">
+    <a-form-item v-if="inbound.protocol === Protocols.TROJAN || inbound.protocol === Protocols.SHADOWSOCKS || inbound.protocol === Protocols.ANYTLS || inbound.protocol === Protocols.TSUBASA">
         <template slot="label">
             <a-tooltip>
                 <template slot="title">
@@ -24,9 +24,13 @@
                 {{ i18n "password" }}
                 <a-icon v-if="inbound.protocol === Protocols.SHADOWSOCKS" @click="client.password = RandomUtil.randomShadowsocksPassword(inbound.settings.method)" type="sync"></a-icon>
                 <a-icon v-if="inbound.protocol === Protocols.TROJAN || inbound.protocol === Protocols.ANYTLS" @click="client.password = RandomUtil.randomSeq(10)" type="sync"></a-icon>
+                <a-icon v-if="inbound.protocol === Protocols.TSUBASA" @click="client.password = RandomUtil.randomSeq(16)" type="sync"></a-icon>
             </a-tooltip>
         </template>
         <a-input v-model.trim="client.password"></a-input>
+    </a-form-item>
+    <a-form-item v-if="inbound.protocol === Protocols.TSUBASA" label="Tunnel IP">
+        <a-input v-model.trim="client.tunnelIp" placeholder="留空自动分配（如 10.9.0.2）"></a-input>
     </a-form-item>
     <a-form-item v-if="inbound.protocol === Protocols.VMESS || inbound.protocol === Protocols.VLESS">
         <template slot="label">
