@@ -86,6 +86,9 @@ func (s *SubJsonService) GetJson(subId string, host string) (string, string, err
 	// Prepare Inbounds
 	seenEmails := make(map[string]bool)
 	for _, inbound := range inbounds {
+		if inbound.Protocol == model.Tsubasa {
+			continue
+		}
 		clients, err := s.inboundService.GetClients(inbound)
 		if err != nil {
 			logger.Error("SubJsonService - GetClients: Unable to get clients from inbound")

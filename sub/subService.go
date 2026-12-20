@@ -104,6 +104,16 @@ func (s *SubService) GetSubs(subId string, host string) ([]string, int64, xray.C
 						}
 						ct.Enable = client.Enable
 					}
+					if ct.Total == 0 && inbound.Total > 0 {
+						ct.Total = inbound.Total
+					}
+					if ct.ExpiryTime == 0 && inbound.ExpiryTime > 0 {
+						ct.ExpiryTime = inbound.ExpiryTime
+					}
+					if ct.Up == 0 && ct.Down == 0 && len(clients) == 1 && (inbound.Up > 0 || inbound.Down > 0) {
+						ct.Up = inbound.Up
+						ct.Down = inbound.Down
+					}
 					clientTraffics = append(clientTraffics, ct)
 					if ct.LastOnline > lastOnline {
 						lastOnline = ct.LastOnline
@@ -147,7 +157,7 @@ func (s *SubService) getInboundsBySubId(subId string) ([]*model.Inbound, error) 
 		FROM inbounds,
 			JSON_EACH(JSON_EXTRACT(inbounds.settings, '$.clients')) AS client 
 		WHERE
-			protocol in ('vmess','vless','trojan','shadowsocks','hysteria','hysteria2','anytls')
+			protocol in ('vmess','vless','trojan','shadowsocks','hysteria','hysteria2','anytls','tsubasa')
 			AND JSON_EXTRACT(client.value, '$.subId') = ? AND enable = ?
 	)`, subId, true).Find(&inbounds).Error
 	if err != nil {
@@ -235,6 +245,8 @@ func (s *SubService) getLink(inbound *model.Inbound, email string) string {
 		return s.genHysteriaLink(inbound, email)
 	case "anytls":
 		return s.genAnyTLSLink(inbound, email)
+	case "tsubasa":
+		return s.genTsubasaLink(inbound, email)
 	}
 	return ""
 }
@@ -1225,6 +1237,82 @@ func (s *SubService) genAnyTLSLink(inbound *model.Inbound, email string) string 
 	}
 
 	return buildURL(s.resolveAddress(inbound), inbound.Port, "", "")
+}
+
+func (s *SubService) genTsubasaLink(inbound *model.Inbound, email string) string {
+	if inbound.Protocol != model.Tsubasa {
+		return ""
+	}
+	clients, _ := s.inboundService.GetClients(inbound)
+	clientIndex := -1
+	for i, client := range clients {
+		if client.Email == email {
+			clientIndex = i
+			break
+		}
+	}
+	if clientIndex < 0 {
+		return ""
+	}
+	client := clients[clientIndex]
+
+	var settings map[string]any
+	_ = json.Unmarshal([]byte(inbound.Settings), &settings)
+
+	boolSetting := func(key string, def bool) bool {
+		if settings == nil {
+			return def
+		}
+		if v, ok := settings[key].(bool); ok {
+			return v
+		}
+		return def
+	}
+	strSetting := func(key string) string {
+		if settings == nil {
+			return ""
+		}
+		v, _ := settings[key].(string)
+		return strings.TrimSpace(v)
+	}
+
+	q := url.Values{}
+	if ip := strings.TrimSpace(client.TunnelIP); ip != "" {
+		q.Set("ip", ip)
+	}
+	if boolSetting("fec", true) {
+		q.Set("fec", "1")
+	}
+	if look := strSetting("look"); look != "" {
+		q.Set("look", look)
+		if lookSite := strSetting("lookSite"); lookSite != "" {
+			hostPart := lookSite
+			if h, _, err := net.SplitHostPort(lookSite); err == nil && h != "" {
+				hostPart = h
+			} else if idx := strings.IndexByte(lookSite, ':'); idx > 0 {
+				hostPart = lookSite[:idx]
+			}
+			q.Set("sni", hostPart)
+		}
+	} else if boolSetting("obfs", true) {
+		q.Set("obfs", "1")
+	}
+	if boolSetting("streams", true) {
+		q.Set("streams", "1")
+	}
+	if transport := strSetting("transport"); transport != "" && transport != "udp" {
+		q.Set("transport", transport)
+	}
+
+	dest := s.resolveAddress(inbound)
+	u := &url.URL{
+		Scheme:   "tsubasa",
+		User:     url.User(client.Password),
+		Host:     net.JoinHostPort(dest, fmt.Sprintf("%d", inbound.Port)),
+		RawQuery: q.Encode(),
+		Fragment: s.genRemark(inbound, email, ""),
+	}
+	return u.String()
 }
 
 func (s *SubService) genRemark(inbound *model.Inbound, email string, extra string) string {
