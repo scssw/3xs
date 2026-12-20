@@ -84,3 +84,29 @@ func TestNormalizeTsubasaRejectsDuplicatePassword(t *testing.T) {
 		t.Fatal("expected error on duplicate client password")
 	}
 }
+
+func TestNormalizeTsubasaHandlesStringTgID(t *testing.T) {
+	inbound := &model.Inbound{
+		Id:       5,
+		Port:     15301,
+		Protocol: model.Tsubasa,
+		Enable:   true,
+		Settings: `{
+			"tunAddr": "10.9.5.1/24",
+			"clients": [
+				{"email": "c1", "password": "pw1", "tgId": 0, "enable": true, "tunnelIp": "10.9.5.2"},
+				{"email": "c2", "password": "pw2", "tgId": "", "enable": true, "tunnelIp": ""}
+			]
+		}`,
+	}
+	if err := NormalizeTsubasaInboundSettings(inbound); err != nil {
+		t.Fatalf("NormalizeTsubasaInboundSettings failed on empty string tgId: %v", err)
+	}
+	_, peersToml, active, err := buildTsubasaTOMLs(inbound, "/etc/tsubasa/xui/peers-5.toml")
+	if err != nil {
+		t.Fatalf("buildTsubasaTOMLs failed: %v", err)
+	}
+	if active != 2 || !strings.Contains(peersToml, `"10.9.5.3"`) {
+		t.Fatalf("expected 2 active clients with auto-assigned 10.9.5.3, got active=%d\n%s", active, peersToml)
+	}
+}

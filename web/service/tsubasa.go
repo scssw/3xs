@@ -49,24 +49,36 @@ type TsubasaStatus struct {
 	LastError       string `json:"lastError"`
 }
 
+// TsubasaClient holds the client fields needed by Tsubasa config generation,
+// intentionally omitting loosely-typed UI fields such as tgId (which frontends may send as "").
+type TsubasaClient struct {
+	Email      string `json:"email"`
+	Password   string `json:"password"`
+	TunnelIP   string `json:"tunnelIp,omitempty"`
+	Enable     bool   `json:"enable"`
+	TotalGB    int64  `json:"totalGB"`
+	ExpiryTime int64  `json:"expiryTime"`
+	SubID      string `json:"subId"`
+}
+
 // TsubasaInboundSettings is the JSON settings schema stored inside Inbound.Settings for protocol="tsubasa".
 type TsubasaInboundSettings struct {
-	Clients    []model.Client `json:"clients"`
-	TunAddr    string         `json:"tunAddr"`
-	TunName    string         `json:"tunName"`
-	TunMTU     int            `json:"tunMtu"`
-	Gateway    *bool          `json:"gateway"`
-	Streams    *bool          `json:"streams"`
-	FEC        *bool          `json:"fec"`
-	Obfs       *bool          `json:"obfs"`
-	ObfsPrefix string         `json:"obfsPrefix"`
-	Look       string         `json:"look"`
-	LookSite   string         `json:"lookSite"`
-	Transport  string         `json:"transport"`
-	PortRange  string         `json:"portRange"`
-	MaxRate    string         `json:"maxRate"`
-	TCPListen  string         `json:"tcpListen"`
-	Idle       string         `json:"idle"`
+	Clients    []TsubasaClient `json:"clients"`
+	TunAddr    string          `json:"tunAddr"`
+	TunName    string          `json:"tunName"`
+	TunMTU     int             `json:"tunMtu"`
+	Gateway    *bool           `json:"gateway"`
+	Streams    *bool           `json:"streams"`
+	FEC        *bool           `json:"fec"`
+	Obfs       *bool           `json:"obfs"`
+	ObfsPrefix string          `json:"obfsPrefix"`
+	Look       string          `json:"look"`
+	LookSite   string          `json:"lookSite"`
+	Transport  string          `json:"transport"`
+	PortRange  string          `json:"portRange"`
+	MaxRate    string          `json:"maxRate"`
+	TCPListen  string          `json:"tcpListen"`
+	Idle       string          `json:"idle"`
 }
 
 type tsubasaPeerTraffic struct {
@@ -560,6 +572,12 @@ func NormalizeTsubasaInboundSettings(inbound *model.Inbound) error {
 	if err != nil {
 		return err
 	}
+	// If this inbound already has a DB id, ensure tunName/tunAddr do not collide with other Tsubasa inbounds.
+	if inbound.Id > 0 {
+		origTunName, _ := rawMap["tunName"].(string)
+		origTunAddr, _ := rawMap["tunAddr"].(string)
+		cfg.TunName, cfg.TunAddr = ensureUniqueTsubasaTun(inbound.Id, strings.TrimSpace(origTunName), strings.TrimSpace(origTunAddr), cfg.TunName, cfg.TunAddr)
+	}
 	pfx, err := netip.ParsePrefix(cfg.TunAddr)
 	if err != nil {
 		return fmt.Errorf("invalid tsubasa tunAddr %q: %w", cfg.TunAddr, err)
@@ -591,6 +609,23 @@ func NormalizeTsubasaInboundSettings(inbound *model.Inbound) error {
 		}
 		seenPw[pw] = true
 		cm["password"] = pw
+
+		// Coerce string tgId (e.g. "" from frontend modal) to int64 so strict Go unmarshalers never fail.
+		if rawTg, exists := cm["tgId"]; exists {
+			switch v := rawTg.(type) {
+			case string:
+				trimmed := strings.TrimSpace(v)
+				if trimmed == "" {
+					cm["tgId"] = int64(0)
+				} else if parsed, perr := strconv.ParseInt(trimmed, 10, 64); perr == nil {
+					cm["tgId"] = parsed
+				} else {
+					cm["tgId"] = int64(0)
+				}
+			case nil:
+				cm["tgId"] = int64(0)
+			}
+		}
 
 		ipStr, _ := cm["tunnelIp"].(string)
 		ipStr = strings.TrimSpace(ipStr)
@@ -636,7 +671,9 @@ func NormalizeTsubasaInboundSettings(inbound *model.Inbound) error {
 	}
 
 	rawMap["tunAddr"] = cfg.TunAddr
-	rawMap["tunName"] = cfg.TunName
+	if inbound.Id > 0 {
+		rawMap["tunName"] = cfg.TunName
+	}
 	rawMap["tunMtu"] = cfg.TunMTU
 	rawMap["transport"] = cfg.Transport
 	rawMap["obfsPrefix"] = cfg.ObfsPrefix
@@ -649,6 +686,62 @@ func NormalizeTsubasaInboundSettings(inbound *model.Inbound) error {
 	}
 	inbound.Settings = string(bs)
 	return nil
+}
+
+func ensureUniqueTsubasaTun(inboundId int, rawTunName, rawTunAddr, curTunName, curTunAddr string) (string, string) {
+	db := database.GetDB()
+	if db == nil {
+		return curTunName, curTunAddr
+	}
+	var others []model.Inbound
+	if err := db.Model(&model.Inbound{}).Select("id, settings").Where("protocol = ? AND id != ?", model.Tsubasa, inboundId).Find(&others).Error; err != nil {
+		return curTunName, curTunAddr
+	}
+	usedNames := map[string]bool{}
+	usedSubnets := map[string]bool{}
+	for _, o := range others {
+		ocfg, err := ParseTsubasaSettings(o.Settings, o.Id)
+		if err != nil {
+			continue
+		}
+		if ocfg.TunName != "" {
+			usedNames[ocfg.TunName] = true
+		}
+		if p, perr := netip.ParsePrefix(ocfg.TunAddr); perr == nil {
+			usedSubnets[p.Masked().String()] = true
+		}
+	}
+
+	tunName := curTunName
+	if rawTunName == "" || usedNames[tunName] {
+		cand := fmt.Sprintf("tsub%d", inboundId)
+		if !usedNames[cand] {
+			tunName = cand
+		} else {
+			for i := 0; i < 256; i++ {
+				c := fmt.Sprintf("tsub%d", i)
+				if !usedNames[c] {
+					tunName = c
+					break
+				}
+			}
+		}
+	}
+
+	tunAddr := curTunAddr
+	curPfx, perr := netip.ParsePrefix(tunAddr)
+	if perr != nil || usedSubnets[curPfx.Masked().String()] {
+		if rawTunAddr == "" || rawTunAddr == "10.9.0.1/24" || usedSubnets[curPfx.Masked().String()] {
+			for octet := 0; octet < 240; octet++ {
+				cand := fmt.Sprintf("10.9.%d.1/24", octet)
+				if cp, cerr := netip.ParsePrefix(cand); cerr == nil && !usedSubnets[cp.Masked().String()] {
+					tunAddr = cand
+					break
+				}
+			}
+		}
+	}
+	return tunName, tunAddr
 }
 
 func parseClientIP(s string) (netip.Addr, error) {

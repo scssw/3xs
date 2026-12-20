@@ -532,8 +532,16 @@
                 if (!this.inbound.settings || !Array.isArray(this.inbound.settings.tsubasas)) {
                     this.inbound.settings = new Inbound.TsubasaSettings(Protocols.TSUBASA);
                 }
-                if (!this.singlePortMultiUser && !this.isEdit) {
-                    this.applyClientDefaultsOff();
+                if (!this.isEdit) {
+                    // Default to 15000-16500 to avoid common Hysteria2 port-hopping ranges (e.g. 16666-58888).
+                    if (!this.inbound.port || (this.inbound.port >= 16666 && this.inbound.port <= 58888)) {
+                        this.inbound.port = RandomUtil.randomInteger(15000, 16500);
+                    }
+                    if (!this.singlePortMultiUser) {
+                        this.applyClientDefaultsOff();
+                    } else {
+                        this.applyClientEmailDefault();
+                    }
                 }
             },
             streamNetworkChange() {
