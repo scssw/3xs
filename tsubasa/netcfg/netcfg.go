@@ -168,26 +168,58 @@ func SetupGateway(tunSubnet string) (func(), error) {
 	if e := exec.Command("sysctl", "-w", "net.ipv4.ip_forward=1").Run(); e != nil {
 		return nil, fmt.Errorf("enable ip_forward: %w", e)
 	}
-	if _, e := exec.LookPath("iptables"); e != nil {
-		// No iptables command here: the same NAT with nft, in a table of its own.
-		if _, e := exec.LookPath("nft"); e != nil {
-			restoreForwarding(prevFwd)
-			return nil, fmt.Errorf("netcfg: -gateway needs iptables or nft, and this host has neither")
-		}
+	// Prefer an isolated nft table (ip tsubasa_gw_<subnet>) when nft is available so
+	// third-party scripts calling `iptables-restore` / `iptables -t nat -F` never wipe
+	// out Tsubasa's MASQUERADE NAT rules.
+	if _, e := exec.LookPath("nft"); e == nil {
 		add, del := gatewayNftCommands(tunSubnet, wan)
-		revert := func() {
-			_ = exec.Command("nft", del...).Run()
-			restoreForwarding(prevFwd)
-		}
 		_ = exec.Command("nft", del...).Run() // a table left by a run that was killed
+		nftOK := true
 		for _, a := range add {
-			if out, e := exec.Command("nft", a...).CombinedOutput(); e != nil {
-				revert()
-				return nil, fmt.Errorf("nft %s: %v (%s)", strings.Join(a, " "), e, strings.TrimSpace(string(out)))
+			if _, e := exec.Command("nft", a...).CombinedOutput(); e != nil {
+				_ = exec.Command("nft", del...).Run()
+				nftOK = false
+				break
 			}
 		}
-		log.Printf("netcfg: gateway on — NAT %s out %s, by nft table %s (will revert on exit)", tunSubnet, wan, gatewayNftTable(tunSubnet))
-		return revert, nil
+		if nftOK {
+			const tag = gatewayIptTag
+			fwdAdds := [][]string{
+				{"-A", "FORWARD", "-s", tunSubnet, "-j", "ACCEPT", "-m", "comment", "--comment", tag},
+				{"-A", "FORWARD", "-d", tunSubnet, "-j", "ACCEPT", "-m", "comment", "--comment", tag},
+			}
+			iptFwdAdded := false
+			if _, e := exec.LookPath("iptables"); e == nil {
+				allOK := true
+				for _, a := range fwdAdds {
+					if e := IptRun(a...); e != nil {
+						allOK = false
+					}
+				}
+				iptFwdAdded = allOK
+			}
+			revert := func() {
+				_ = exec.Command("nft", del...).Run()
+				if iptFwdAdded {
+					for _, a := range fwdAdds {
+						d := append([]string(nil), a...)
+						for i := range d {
+							if d[i] == "-A" {
+								d[i] = "-D"
+							}
+						}
+						_ = IptRun(d...)
+					}
+				}
+				restoreForwarding(prevFwd)
+			}
+			log.Printf("netcfg: gateway on — NAT %s out %s, by nft table %s (will revert on exit)", tunSubnet, wan, gatewayNftTable(tunSubnet))
+			return revert, nil
+		}
+	}
+	if _, e := exec.LookPath("iptables"); e != nil {
+		restoreForwarding(prevFwd)
+		return nil, fmt.Errorf("netcfg: -gateway needs nft or iptables, and neither worked on this host")
 	}
 	const tag = gatewayIptTag
 	adds := [][]string{
