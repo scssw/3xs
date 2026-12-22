@@ -39,6 +39,9 @@ func (s *InboundService) GetInbounds(userId int) ([]*model.Inbound, error) {
 	if err != nil && err != gorm.ErrRecordNotFound {
 		return nil, err
 	}
+	// Build global email -> ClientTraffic map so Tsubasa clients sharing an email with another inbound
+	// (e.g. VLESS) also show their real shared traffic/quota in the panel UI instead of 0.
+	s.attachSharedTsubasaClientStats(inbounds)
 	// Enrich client stats with UUID/SubId from inbound settings
 	for _, inbound := range inbounds {
 		clients, _ := s.GetClients(inbound)
@@ -61,6 +64,39 @@ func (s *InboundService) GetInbounds(userId int) ([]*model.Inbound, error) {
 	return inbounds, nil
 }
 
+func (s *InboundService) attachSharedTsubasaClientStats(inbounds []*model.Inbound) {
+	byEmail := make(map[string]xray.ClientTraffic)
+	for _, in := range inbounds {
+		for _, st := range in.ClientStats {
+			if st.Email != "" {
+				byEmail[st.Email] = st
+			}
+		}
+	}
+	for _, in := range inbounds {
+		if in.Protocol != model.Tsubasa {
+			continue
+		}
+		clients, _ := s.GetClients(in)
+		if len(clients) == 0 {
+			continue
+		}
+		have := make(map[string]bool, len(in.ClientStats))
+		for _, st := range in.ClientStats {
+			have[st.Email] = true
+		}
+		for _, c := range clients {
+			if c.Email == "" || have[c.Email] {
+				continue
+			}
+			if st, ok := byEmail[c.Email]; ok {
+				in.ClientStats = append(in.ClientStats, st)
+				have[c.Email] = true
+			}
+		}
+	}
+}
+
 // GetAllInbounds retrieves all inbounds from the database.
 // Returns a slice of all inbound models with their associated client statistics.
 func (s *InboundService) GetAllInbounds() ([]*model.Inbound, error) {
@@ -73,6 +109,7 @@ func (s *InboundService) GetAllInbounds() ([]*model.Inbound, error) {
 	if err != nil && err != gorm.ErrRecordNotFound {
 		return nil, err
 	}
+	s.attachSharedTsubasaClientStats(inbounds)
 	// Enrich client stats with UUID/SubId from inbound settings
 	for _, inbound := range inbounds {
 		clients, _ := s.GetClients(inbound)
@@ -1160,20 +1197,23 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 		return err
 	}
 
-	for dbTraffic_index := range dbClientTraffics {
-		for traffic_index := range traffics {
-			if dbClientTraffics[dbTraffic_index].Email == traffics[traffic_index].Email {
-				dbClientTraffics[dbTraffic_index].Up += traffics[traffic_index].Up
-				dbClientTraffics[dbTraffic_index].Down += traffics[traffic_index].Down
-				dbClientTraffics[dbTraffic_index].AllTime += (traffics[traffic_index].Up + traffics[traffic_index].Down)
+	// Aggregate incoming traffic deltas by email so multiple engines (e.g. Xray VLESS + Tsubasa)
+	// sharing the same client email all accumulate instead of the first match breaking early.
+	deltaByEmail := aggregateClientTrafficDeltas(traffics)
 
-				// Add user in onlineUsers array on traffic
-				if traffics[traffic_index].Up+traffics[traffic_index].Down > 0 {
-					onlineClients = append(onlineClients, traffics[traffic_index].Email)
-					dbClientTraffics[dbTraffic_index].LastOnline = time.Now().UnixMilli()
-				}
-				break
-			}
+	for dbTraffic_index := range dbClientTraffics {
+		delta, ok := deltaByEmail[dbClientTraffics[dbTraffic_index].Email]
+		if !ok {
+			continue
+		}
+		dbClientTraffics[dbTraffic_index].Up += delta.Up
+		dbClientTraffics[dbTraffic_index].Down += delta.Down
+		dbClientTraffics[dbTraffic_index].AllTime += (delta.Up + delta.Down)
+
+		// Add user in onlineUsers array on traffic
+		if delta.Up+delta.Down > 0 {
+			onlineClients = append(onlineClients, dbClientTraffics[dbTraffic_index].Email)
+			dbClientTraffics[dbTraffic_index].LastOnline = time.Now().UnixMilli()
 		}
 	}
 
@@ -1186,6 +1226,21 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 	}
 
 	return nil
+}
+
+func aggregateClientTrafficDeltas(traffics []*xray.ClientTraffic) map[string]xray.ClientTraffic {
+	out := make(map[string]xray.ClientTraffic, len(traffics))
+	for _, t := range traffics {
+		if t == nil || t.Email == "" {
+			continue
+		}
+		cur := out[t.Email]
+		cur.Email = t.Email
+		cur.Up += t.Up
+		cur.Down += t.Down
+		out[t.Email] = cur
+	}
+	return out
 }
 
 func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.ClientTraffic) ([]*xray.ClientTraffic, error) {

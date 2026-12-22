@@ -171,3 +171,32 @@ func TestNormalizeTsubasaReassignsOutOfSubnetTunnelIP(t *testing.T) {
 		t.Fatalf("expected peers.toml to contain 10.9.1.2, got active=%d err=%v\n%s", active, err, peersToml)
 	}
 }
+
+func TestAggregateClientTrafficDeltasMergesDuplicateEmails(t *testing.T) {
+	traffics := []*xray.ClientTraffic{
+		{Email: "LAX1:35961-12.22", Up: 0, Down: 0},               // Xray VLESS 0-byte entry
+		{Email: "LAX1:15806-1.20", Up: 100, Down: 200},            // Tsubasa unique entry
+		{Email: "LAX1:35961-12.22", Up: 10_000, Down: 500_000_000}, // Tsubasa shared-email 500MB entry
+	}
+	merged := aggregateClientTrafficDeltas(traffics)
+	got := merged["LAX1:35961-12.22"]
+	if got.Up != 10_000 || got.Down != 500_000_000 {
+		t.Fatalf("expected merged shared-email traffic (10000 / 500000000), got %+v", got)
+	}
+	if merged["LAX1:15806-1.20"].Down != 200 {
+		t.Fatalf("unexpected unique email traffic: %+v", merged["LAX1:15806-1.20"])
+	}
+}
+
+func TestTsubasaMemoryEnv(t *testing.T) {
+	const mib = 1024 * 1024
+	if env := tsubasaMemoryEnv(964 * mib); len(env) != 2 || env[0] != "GOMEMLIMIT=128MiB" || env[1] != "GOGC=50" {
+		t.Fatalf("1GB VPS memory env mismatch: %v", env)
+	}
+	if env := tsubasaMemoryEnv(2048 * mib); len(env) != 2 || env[0] != "GOMEMLIMIT=256MiB" {
+		t.Fatalf("2GB VPS memory env mismatch: %v", env)
+	}
+	if env := tsubasaMemoryEnv(4096 * mib); len(env) != 1 || env[0] != "GOMEMLIMIT=512MiB" {
+		t.Fatalf("4GB VPS memory env mismatch: %v", env)
+	}
+}

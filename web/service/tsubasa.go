@@ -951,6 +951,53 @@ func (s *TsubasaService) SyncAll() error {
 	if err := db.Model(&model.Inbound{}).Preload("ClientStats").Where("protocol = ?", model.Tsubasa).Find(&inbounds).Error; err != nil {
 		return err
 	}
+	// Also attach ClientTraffic rows matched by Email across other inbounds (e.g. a Tsubasa client sharing
+	// the same email & quota pool with a VLESS/VMess client), so quota/expiry enforcement stays accurate.
+	missingEmails := map[string]bool{}
+	for _, in := range inbounds {
+		have := make(map[string]bool, len(in.ClientStats))
+		for _, st := range in.ClientStats {
+			have[st.Email] = true
+		}
+		if cfg, cerr := ParseTsubasaSettings(in.Settings, in.Id); cerr == nil {
+			for _, c := range cfg.Clients {
+				em := strings.TrimSpace(c.Email)
+				if em != "" && !have[em] {
+					missingEmails[em] = true
+				}
+			}
+		}
+	}
+	if len(missingEmails) > 0 {
+		emails := make([]string, 0, len(missingEmails))
+		for em := range missingEmails {
+			emails = append(emails, em)
+		}
+		var sharedStats []xray.ClientTraffic
+		if err := db.Model(&xray.ClientTraffic{}).Where("email IN (?)", emails).Find(&sharedStats).Error; err == nil && len(sharedStats) > 0 {
+			byEmail := make(map[string]xray.ClientTraffic, len(sharedStats))
+			for _, st := range sharedStats {
+				byEmail[st.Email] = st
+			}
+			for _, in := range inbounds {
+				have := make(map[string]bool, len(in.ClientStats))
+				for _, st := range in.ClientStats {
+					have[st.Email] = true
+				}
+				if cfg, cerr := ParseTsubasaSettings(in.Settings, in.Id); cerr == nil {
+					for _, c := range cfg.Clients {
+						em := strings.TrimSpace(c.Email)
+						if em != "" && !have[em] {
+							if st, ok := byEmail[em]; ok {
+								in.ClientStats = append(in.ClientStats, st)
+								have[em] = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 
 	cfgDir := tsubasaConfigDir()
 	runDir := tsubasaRunDir()
@@ -1078,6 +1125,9 @@ func startTsubasaInstance(bin string, inboundId int, tag, portSpec, exitPath, so
 		args = append(args, "-admin-listen", "unix://"+sockPath)
 	}
 	cmd := exec.Command(bin, args...)
+	if memEnv := tsubasaMemoryEnv(readHostTotalMemBytes()); len(memEnv) > 0 {
+		cmd.Env = append(os.Environ(), memEnv...)
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		removeTsubasaPortBypass(inboundId)
@@ -1116,6 +1166,46 @@ func startTsubasaInstance(bin string, inboundId int, tag, portSpec, exitPath, so
 	}()
 	logger.Infof("Started Tsubasa inbound %d (%s) pid=%d", inboundId, tag, cmd.Process.Pid)
 	return inst, nil
+}
+
+// readHostTotalMemBytes reads MemTotal from /proc/meminfo on Linux (0 if unavailable).
+func readHostTotalMemBytes() uint64 {
+	if runtime.GOOS != "linux" {
+		return 0
+	}
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "MemTotal:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				if kb, perr := strconv.ParseUint(fields[1], 10, 64); perr == nil {
+					return kb * 1024
+				}
+			}
+			break
+		}
+	}
+	return 0
+}
+
+// tsubasaMemoryEnv returns Go runtime GC/memory-limit env vars sized to the host's RAM
+// so tsubasa-tun never triggers Linux OOM-killer on low-memory (e.g. 512MB–1GB) VPSes.
+func tsubasaMemoryEnv(totalMemBytes uint64) []string {
+	if totalMemBytes == 0 {
+		return nil
+	}
+	const mib = 1024 * 1024
+	switch {
+	case totalMemBytes <= 1300*mib:
+		return []string{"GOMEMLIMIT=128MiB", "GOGC=50"}
+	case totalMemBytes <= 2600*mib:
+		return []string{"GOMEMLIMIT=256MiB", "GOGC=75"}
+	default:
+		return []string{"GOMEMLIMIT=512MiB"}
+	}
 }
 
 func stopTsubasaInstanceLocked(inst *tsubasaInstance) {
