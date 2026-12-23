@@ -74,16 +74,12 @@ func TestGenTsubasaDualStackAndPureTCPLinks(t *testing.T) {
 		}`,
 	}
 	links := subSvc.genTsubasaLinks(dualInbound, "JPSB:11357-1.20")
-	if len(links) != 2 {
-		t.Fatalf("expected 2 links (UDP + TCP backup), got %d: %v", len(links), links)
+	if len(links) != 1 {
+		t.Fatalf("expected 1 primary UDP link (no auto -TCP node), got %d: %v", len(links), links)
 	}
 	u0, _ := url.Parse(links[0])
-	u1, _ := url.Parse(links[1])
 	if u0.Query().Get("look") != "quic" || u0.Query().Get("sni") != "www.nintendo.co.jp" || u0.Query().Get("transport") != "" {
 		t.Fatalf("unexpected primary UDP link: %s", links[0])
-	}
-	if u1.Query().Get("transport") != "tcp" || u1.Query().Get("look") != "tls" || u1.Query().Get("sni") != "www.nintendo.co.jp" || !strings.Contains(u1.Fragment, "TCP") {
-		t.Fatalf("unexpected TCP backup link: %s", links[1])
 	}
 
 	tcpInbound := &model.Inbound{

@@ -1346,13 +1346,7 @@ func (s *SubService) genTsubasaLinks(inbound *model.Inbound, email string) []str
 	if transport == "tcp" {
 		return []string{buildOne(true, "")}
 	}
-	links := []string{buildOne(false, "")}
-	// Dual-stack UDP + TCP Chrome TLS: also emit a direct TCP Chrome TLS node (-TCP)
-	// so UDP-throttled/blocked carriers (e.g. China Mobile) can connect over TCP directly.
-	if transport == "udp" && strSetting("look") != "" && boolSetting("tcpFallback", true) {
-		links = append(links, buildOne(true, "TCP"))
-	}
-	return links
+	return []string{buildOne(false, "")}
 }
 
 func (s *SubService) genTsubasaLink(inbound *model.Inbound, email string) string {

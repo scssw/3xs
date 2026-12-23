@@ -30,15 +30,15 @@
     </a-form-item>
     <a-form-item label="传输模式">
         <a-select v-model="inbound.settings.transport" :dropdown-class-name="themeSwitcher.currentTheme">
-            <a-select-option value="udp">UDP + TCP/TLS 双监听 (推荐，电信UDP+移动TCP备用)</a-select-option>
-            <a-select-option value="tcp">纯 TCP Chrome TLS (专治移动/UDP封堵，直连TCP)</a-select-option>
+            <a-select-option value="udp">UDP + TCP/TLS 双监听 (推荐，UDP为主+同端口TCP兜底)</a-select-option>
+            <a-select-option value="tcp">纯 TCP Chrome TLS (仅应急兜底，TCP-over-TCP 速度较慢)</a-select-option>
             <a-select-option value="faketcp">Fake-TCP (伪装TCP头，不支持真实TCP回落)</a-select-option>
             <a-select-option value="auto">UDP + Fake-TCP (不支持真实TCP回落)</a-select-option>
         </a-select>
     </a-form-item>
     <a-form-item label="TCP 回落监听" v-if="inbound.settings.transport === 'udp'">
         <a-switch v-model="inbound.settings.tcpFallback"></a-switch>
-        <span style="margin-left: 8px; font-size: 12px; color: #8c8c8c;">UDP 不通时同端口监听 TCP（开启 QUIC 伪装后订阅自动附带 -TCP 备用节点）</span>
+        <span style="margin-left: 8px; font-size: 12px; color: #8c8c8c;">UDP 完全不通时供客户端应急回落同端口 TCP</span>
     </a-form-item>
     <a-form-item label="TCP 监听地址 (可选)" v-if="inbound.settings.transport === 'tcp' || (inbound.settings.transport === 'udp' && inbound.settings.tcpFallback)">
         <a-input v-model.trim="inbound.settings.tcpListen" placeholder="留空默认与 UDP 同端口（如 :443）"></a-input>
