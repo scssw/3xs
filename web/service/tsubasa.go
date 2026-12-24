@@ -1199,6 +1199,8 @@ func tsubasaMemoryEnv(totalMemBytes uint64) []string {
 	}
 	const mib = 1024 * 1024
 	switch {
+	case totalMemBytes <= 700*mib:
+		return []string{"GOMEMLIMIT=48MiB", "GOGC=25"}
 	case totalMemBytes <= 1300*mib:
 		return []string{"GOMEMLIMIT=128MiB", "GOGC=50"}
 	case totalMemBytes <= 2600*mib:

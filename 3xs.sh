@@ -949,6 +949,189 @@ config_after_install() {
     ${xui_folder}/x-ui migrate
 }
 
+configure_memory_optimization() {
+    if [[ "${SKIP_MEM_OPT:-0}" == "1" ]]; then
+        echo -e "${yellow}SKIP_MEM_OPT=1, skipping memory optimization.${plain}"
+        return 0
+    fi
+
+    local mem_kb=0
+    if [[ -r /proc/meminfo ]]; then
+        mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+    fi
+    if [[ -z "${mem_kb}" || "${mem_kb}" -le 0 ]]; then
+        return 0
+    fi
+    local mem_mb=$((mem_kb / 1024))
+
+    local target_memlimit=""
+    local target_gogc=""
+    local target_bufsize=""
+    if [[ "${mem_mb}" -le 700 ]]; then
+        target_memlimit="50MiB"
+        target_gogc="25"
+        target_bufsize="32"
+    elif [[ "${mem_mb}" -le 1300 ]]; then
+        target_memlimit="128MiB"
+        target_gogc="40"
+        target_bufsize="64"
+    elif [[ "${mem_mb}" -le 2600 ]]; then
+        target_memlimit="256MiB"
+        target_gogc="60"
+    else
+        target_memlimit="512MiB"
+    fi
+
+    # 1. Configure Go GC / memory limit via systemd EnvironmentFile
+    local env_file=""
+    case "${release}" in
+        ubuntu | debian | armbian)
+            env_file="/etc/default/x-ui"
+            ;;
+        arch | manjaro | parch)
+            env_file="/etc/conf.d/x-ui"
+            ;;
+        alpine)
+            env_file=""
+            ;;
+        *)
+            env_file="/etc/sysconfig/x-ui"
+            ;;
+    esac
+
+    if [[ -n "${env_file}" ]]; then
+        mkdir -p "$(dirname "${env_file}")"
+        local managed_marker="# Managed by 3x-ui memory optimization"
+        if [[ ! -f "${env_file}" ]] || grep -qF "${managed_marker}" "${env_file}" 2>/dev/null; then
+            local tmp_env="${env_file}.tmp.$$"
+            if [[ -f "${env_file}" ]]; then
+                grep -vE '^(# Managed by 3x-ui memory optimization|GOMEMLIMIT=|GOGC=)' "${env_file}" > "${tmp_env}" 2>/dev/null || true
+            else
+                : > "${tmp_env}"
+            fi
+            {
+                echo "${managed_marker} (${mem_mb}MiB RAM)"
+                echo "GOMEMLIMIT=${target_memlimit}"
+                [[ -n "${target_gogc}" ]] && echo "GOGC=${target_gogc}"
+            } >> "${tmp_env}"
+            mv -f "${tmp_env}" "${env_file}"
+            chmod 644 "${env_file}"
+            echo -e "${green}Configured Xray/x-ui memory limits in ${env_file} (GOMEMLIMIT=${target_memlimit}${target_gogc:+, GOGC=${target_gogc}})${plain}"
+        else
+            # Preserve existing custom EnvironmentFile; only append missing vars
+            local appended=0
+            if ! grep -qE '^GOMEMLIMIT=' "${env_file}" 2>/dev/null; then
+                echo "GOMEMLIMIT=${target_memlimit}" >> "${env_file}"
+                appended=1
+            fi
+            if [[ -n "${target_gogc}" ]] && ! grep -qE '^GOGC=' "${env_file}" 2>/dev/null; then
+                echo "GOGC=${target_gogc}" >> "${env_file}"
+                appended=1
+            fi
+            if [[ "${appended}" == "1" ]]; then
+                echo -e "${green}Appended missing Go memory limits to ${env_file}${plain}"
+            fi
+        fi
+    fi
+
+    # 2. Low-memory VPS (<= 1.3GB) system tuning: THP madvise + existing DB template optimization
+    if [[ "${mem_mb}" -le 1300 ]]; then
+        if [[ -r /sys/kernel/mm/transparent_hugepage/enabled ]] && grep -q '\[always\]' /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null; then
+            echo madvise > /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || true
+            if [[ -d /etc/tmpfiles.d ]]; then
+                echo "w /sys/kernel/mm/transparent_hugepage/enabled - - - - madvise" > /etc/tmpfiles.d/99-thp-madvise.conf
+            fi
+            echo -e "${green}Switched Transparent HugePages from always to madvise${plain}"
+        fi
+
+        # Cap oversized socket buffers on <= 700MiB (512MB) VPSes to avoid kernel slab OOM
+        if [[ "${mem_mb}" -le 700 ]] && command -v sysctl >/dev/null 2>&1; then
+            local cur_rmem_max
+            cur_rmem_max=$(sysctl -n net.core.rmem_max 2>/dev/null || echo 0)
+            if [[ "${cur_rmem_max}" -gt 4194304 ]] && [[ -d /etc/sysctl.d ]]; then
+                cat > /etc/sysctl.d/99-zzz-xui-lowmem.conf << 'EOF'
+# Low-memory VPS socket buffer cap (managed by 3x-ui memory optimization)
+net.core.rmem_default = 131072
+net.core.wmem_default = 131072
+net.core.rmem_max = 4194304
+net.core.wmem_max = 4194304
+net.ipv4.tcp_rmem = 4096 65536 4194304
+net.ipv4.tcp_wmem = 4096 65536 4194304
+EOF
+                sysctl -p /etc/sysctl.d/99-zzz-xui-lowmem.conf >/dev/null 2>&1 || true
+                echo -e "${green}Capped kernel TCP/UDP socket buffers to 4MiB for ${mem_mb}MiB VPS${plain}"
+            fi
+        fi
+
+        # Smoothly optimize existing x-ui.db xrayTemplateConfig (bufferSize/connIdle + avoid geoip.dat for private-only rule)
+        local db_path="/etc/x-ui/x-ui.db"
+        if [[ -n "${target_bufsize}" && -f "${db_path}" ]] && command -v python3 >/dev/null 2>&1; then
+            [[ ! -f "${db_path}.bak-memopt" ]] && cp -a "${db_path}" "${db_path}.bak-memopt" 2>/dev/null || true
+            XUI_DB_PATH="${db_path}" XUI_TARGET_BUFSIZE="${target_bufsize}" python3 - << 'PYEOF' 2>/dev/null || true
+import json, os, sqlite3
+
+db_path = os.environ["XUI_DB_PATH"]
+buf_size = int(os.environ["XUI_TARGET_BUFSIZE"])
+PRIVATE_CIDRS = [
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+    "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16",
+    "224.0.0.0/4", "240.0.0.0/4", "::1/128", "fc00::/7", "fe80::/10"
+]
+
+conn = sqlite3.connect(db_path)
+cur = conn.cursor()
+cur.execute("SELECT value FROM settings WHERE key='xrayTemplateConfig'")
+row = cur.fetchone()
+if row and row[0]:
+    cfg = json.loads(row[0])
+    changed = False
+    policy = cfg.setdefault("policy", {})
+    levels = policy.setdefault("levels", {})
+    lvl0 = levels.setdefault("0", {})
+    if "bufferSize" not in lvl0:
+        lvl0.setdefault("handshake", 4)
+        lvl0.setdefault("connIdle", 120)
+        lvl0.setdefault("uplinkOnly", 1)
+        lvl0.setdefault("downlinkOnly", 2)
+        lvl0["bufferSize"] = buf_size
+        changed = True
+
+    routing = cfg.get("routing") or {}
+    rules = routing.get("rules") or []
+    uses_other_geo = False
+    for rule in rules:
+        for dom in (rule.get("domain") or []):
+            if isinstance(dom, str) and (dom.startswith("geosite:") or dom.startswith("ext:")):
+                uses_other_geo = True
+        for ip in (rule.get("ip") or []):
+            if isinstance(ip, str) and ip != "geoip:private" and (ip.startswith("geoip:") or ip.startswith("ext:")):
+                uses_other_geo = True
+
+    if not uses_other_geo:
+        for rule in rules:
+            ips = rule.get("ip")
+            if isinstance(ips, list) and "geoip:private" in ips:
+                new_ips = []
+                for item in ips:
+                    if item == "geoip:private":
+                        for cidr in PRIVATE_CIDRS:
+                            if cidr not in new_ips:
+                                new_ips.append(cidr)
+                    elif item not in new_ips:
+                        new_ips.append(item)
+                rule["ip"] = new_ips
+                changed = True
+
+    if changed:
+        cur.execute("UPDATE settings SET value=? WHERE key='xrayTemplateConfig'", (json.dumps(cfg, indent=2, ensure_ascii=False),))
+        conn.commit()
+        print("OPTIMIZED_TEMPLATE")
+conn.close()
+PYEOF
+        fi
+    fi
+}
+
 install_x-ui() {
     cd ${xui_folder%/x-ui}/
 
@@ -1046,6 +1229,7 @@ install_x-ui() {
     fi
 
     if [[ $release == "alpine" ]]; then
+        configure_memory_optimization
         curl -4fLRo /etc/init.d/x-ui https://raw.githubusercontent.com/scssw/3xs/main/x-ui.rc
         if [[ $? -ne 0 ]]; then
             echo -e "${red}Failed to download x-ui.rc${plain}"
@@ -1121,6 +1305,7 @@ install_x-ui() {
         fi
 
         if [ "$service_installed" = true ]; then
+            configure_memory_optimization
             echo -e "${green}Setting up systemd unit...${plain}"
             chown root:root ${xui_service}/x-ui.service > /dev/null 2>&1
             chmod 644 ${xui_service}/x-ui.service > /dev/null 2>&1

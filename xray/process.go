@@ -244,6 +244,9 @@ func (p *process) Start() (err error) {
 	}
 
 	cmd := exec.Command(GetBinaryPath(), "-c", configPath)
+	if env := xrayMemoryEnv(readHostTotalMemBytes(), os.Environ()); len(env) > 0 {
+		cmd.Env = env
+	}
 	p.cmd = cmd
 
 	cmd.Stdout = p.logWriter

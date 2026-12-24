@@ -190,6 +190,9 @@ func TestAggregateClientTrafficDeltasMergesDuplicateEmails(t *testing.T) {
 
 func TestTsubasaMemoryEnv(t *testing.T) {
 	const mib = 1024 * 1024
+	if env := tsubasaMemoryEnv(455 * mib); len(env) != 2 || env[0] != "GOMEMLIMIT=48MiB" || env[1] != "GOGC=25" {
+		t.Fatalf("512MB VPS memory env mismatch: %v", env)
+	}
 	if env := tsubasaMemoryEnv(964 * mib); len(env) != 2 || env[0] != "GOMEMLIMIT=128MiB" || env[1] != "GOGC=50" {
 		t.Fatalf("1GB VPS memory env mismatch: %v", env)
 	}
