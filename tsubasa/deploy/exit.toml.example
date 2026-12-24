@@ -8,7 +8,12 @@
 #
 #   tsubasa-tun -mode server -tun-addr 10.9.0.1/24 -gateway -fec -obfs -streams
 #
-# What the client must have the same as this file: the password, obfs (on at
+# What clients paste into yamabiko's panel (a tsubasa:// link, or one for each
+# client of the peers file) this prints, given the address they reach it at:
+#
+#   sudo TSUBASA_PASSWORD='…' tsubasa-tun -config /etc/tsubasa/exit.toml -link server.example
+#
+# What a client set up by hand must have the same as this file: the password, obfs (on at
 # both ends or at neither) and fec; and in its `exits`, this machine's address
 # with the port below. The yamabiko.toml that goes with this file is at its end.
 
@@ -16,6 +21,7 @@ mode     = "server"
 listen   = ":15300"        # the UDP port the clients connect to: open it in the firewall
 #                            ":15300-15307", a range, lets each client look for the flows that lose least each way
 tun-addr = "10.9.0.1/24"   # the tunnel's own network: this end is .1, the clients .2, .3, ...
+#                            "10.9.0.1/24,fd09::1/64" carries IPv6 too: gateway then forwards and masquerades the IPv6 network as well
 gateway  = true            # send the clients' traffic on to the internet (forwarding and NAT, undone on exit)
 streams  = true            # open the clients' TCP connections here: yamabiko sends TCP as streams where the exit takes them
 fec      = true            # error correction: the client has [fec] enabled = true
@@ -23,11 +29,19 @@ obfs     = true            # obfuscation: the client has [obfs] enabled = true
 
 # More than one client. Each takes a tun-addr of its own: 10.9.0.2, 10.9.0.3, ...
 # multi = true
+# They are kept apart: a packet from one for another's inner address is
+# dropped. To let them reach each other through this machine:
+# client-to-client = true
 
 # The speed this machine's port is sold at, if its provider states one: what
 # the streams sent to the clients take on the wire never goes above it, and
 # what one client does not use the others may.
 # max-rate = "100M"
+
+# How far each client's streams may run ahead of what is read here, all
+# together: what one client's uploads may make this machine hold. One stream
+# has a quarter of it.
+# conn-window = "32M"
 
 # A password for each client, and the addresses it may use (peers.toml.example).
 # peers = "/etc/tsubasa/peers.toml"
@@ -46,6 +60,9 @@ obfs     = true            # obfuscation: the client has [obfs] enabled = true
 #   password = "a long random secret"
 #   exits    = ["home=exit.example.net:15300"]
 #   tun-addr = "10.9.0.2/24"   # with no administrator rights: socks-listen = "127.0.0.1:1080" in its place
+#
+#   [route]
+#   ipv6 = "tunnel"            # with tun-addr = "10.9.0.2/24,fd09::2/64", if this file's tun-addr has an IPv6 network
 #
 #   [fec]
 #   enabled = true

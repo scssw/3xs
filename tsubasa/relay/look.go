@@ -13,6 +13,7 @@ import (
 
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/internal/mimic"
+	"github.com/AFK-in-RL/tsubasa/internal/obfs"
 )
 
 // The QUIC look (Config.Look "quic").
@@ -37,6 +38,14 @@ type wireShaper interface {
 	Wrap(pkt []byte) []byte
 	Unwrap(pkt []byte) ([]byte, error)
 	PeekSID(pkt []byte) (sid uint32, ok bool)
+}
+
+// unwrapIn is w.Unwrap, where the packet lies if w does that: pkt is spent.
+func unwrapIn(w wireShaper, pkt []byte) ([]byte, error) {
+	if o, ok := w.(*obfs.Obfuscator); ok {
+		return o.UnwrapIn(pkt)
+	}
+	return w.Unwrap(pkt)
 }
 
 // lookQUIC reports whether datagrams of this configuration go under the QUIC
@@ -69,8 +78,8 @@ type shapedWire struct {
 }
 
 func (w *shapedWire) Read(p []byte) (int, error) {
-	bp := obfsReadPool.Get().(*[]byte)
-	defer obfsReadPool.Put(bp)
+	bp := obfsPool.Get().(*[]byte)
+	defer obfsPool.Put(bp)
 	buf := *bp
 	for {
 		n, err := w.c.Read(buf)
@@ -197,7 +206,7 @@ type serverLook struct {
 // name once: a relay sends nowhere else.
 func (s *Server) startLook(ctx context.Context) error {
 	lk := &serverLook{acc: mimic.NewAcceptor(s.keys.look, nil)}
-	lk.acc.Refuse = func(key int) bool { return s.keys.keys[key].refuse != "" }
+	lk.acc.Refuse = func(key int) bool { return s.keys.list()[key].refuse != "" }
 	if s.cfg.LookTarget != "" {
 		ua, err := net.ResolveUDPAddr("udp", s.cfg.LookTarget)
 		if err != nil {
@@ -255,9 +264,9 @@ func (s *Server) lookLong(ctx context.Context, pkt []byte, addr *net.UDPAddr) {
 	o := s.look.acc.Offer(from, pkt)
 	switch o.Verdict {
 	case mimic.FlightRefused:
-		s.keys.noteRefused(s.cfg, s.keys.keys[o.Key], addr) // a tripwire: logged, not answered
+		s.keys.noteRefused(s.cfg, s.keys.list()[o.Key], addr) // a tripwire: logged, not answered
 	case mimic.FlightAnswered:
-		key := s.keys.keys[o.Key]
+		key := s.keys.list()[o.Key]
 		if o.Path != nil {
 			// The handshake a further path of a session opens with. Nothing comes
 			// of it here: the path is the session's when a packet of the session
@@ -330,7 +339,7 @@ func (s *Server) sendRaw(ds [][]byte, addr *net.UDPAddr) error {
 // noteKey remembers which key an address last authenticated under, so that its
 // packets are tried under that one first.
 func (s *Server) noteKey(from netip.AddrPort, key int) {
-	if len(s.keys.keys) < 2 {
+	if len(s.keys.list()) < 2 {
 		return
 	}
 	s.mu.Lock()
@@ -478,7 +487,7 @@ func handshakeSegments(wc wireConn, cfg Config) (*crypto.Session, time.Duration,
 // startSegLook sets up the look on a server whose wire is segments.
 func (s *Server) startSegLook(ctx context.Context) {
 	s.segLook = mimic.NewSegAcceptor(s.keys.look, nil)
-	s.segLook.Refuse = func(key int) bool { return s.keys.keys[key].refuse != "" }
+	s.segLook.Refuse = func(key int) bool { return s.keys.list()[key].refuse != "" }
 	go func() {
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
@@ -501,9 +510,9 @@ func (s *Server) lookSegment(ctx context.Context, pkt []byte, addr *net.UDPAddr)
 	o := s.segLook.Offer(from, pkt)
 	switch o.Verdict {
 	case mimic.SegRefused:
-		s.keys.noteRefused(s.cfg, s.keys.keys[o.Key], addr) // a tripwire: logged, not answered
+		s.keys.noteRefused(s.cfg, s.keys.list()[o.Key], addr) // a tripwire: logged, not answered
 	case mimic.SegAnswered:
-		key := s.keys.keys[o.Key]
+		key := s.keys.list()[o.Key]
 		if o.Session == nil {
 			// It authenticated and cannot be served: the answer says why.
 			if n, due := s.keys.failed.count(time.Now()); due {

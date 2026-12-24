@@ -271,3 +271,120 @@ func TestExactlyEnoughRepairsDecode(t *testing.T) {
 		}
 	}
 }
+
+// Reusing one Encoder across generations must keep earlier generations' repair
+// bytes independent from later sources, preserve full-slice bounds across
+// repairs, handle varying source counts and sizes (including empty payloads),
+// and keep retained generations isolated for MoreRepairs.
+func TestEncoderReuseAcrossGenerations(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	enc := NewEncoder()
+	type saved struct {
+		gen   uint32
+		srcs  [][]byte
+		metas []RepairMeta
+		coded [][]byte
+	}
+	checkRecover := func(label string, g saved, extraMeta []RepairMeta, extraCoded [][]byte) {
+		t.Helper()
+		dec := NewDecoder(4)
+		for i := 2; i < len(g.srcs); i++ {
+			dec.AddSource(g.gen, i, g.srcs[i])
+		}
+		got := make(map[int][]byte)
+		feed := func(metas []RepairMeta, coded [][]byte) {
+			for r := range metas {
+				for _, rec := range dec.AddRepair(metas[r], coded[r]) {
+					got[rec.Idx] = rec.Payload
+				}
+			}
+		}
+		feed(g.metas, g.coded)
+		feed(extraMeta, extraCoded)
+		for i := 0; i < 2; i++ {
+			v, ok := got[i]
+			if !ok || !bytes.Equal(v, g.srcs[i]) {
+				t.Fatalf("%s gen %d: source %d not recovered (ok=%v)", label, g.gen, i, ok)
+			}
+		}
+	}
+
+	var gens []saved
+	for gen := uint32(0); gen < 4; gen++ {
+		k := 8 - int(gen%3)*2
+		srcs := make([][]byte, k)
+		for i := range srcs {
+			if gen == 2 && i == 0 {
+				srcs[i] = nil // empty payload
+			} else {
+				srcs[i] = make([]byte, 50+rng.Intn(1200))
+				rng.Read(srcs[i])
+			}
+			enc.AddSource(srcs[i])
+		}
+		metas, coded := enc.Seal(3)
+		// Appending to one repair slice must not overwrite the next repair.
+		_ = append(coded[0], 0xff)
+		gens = append(gens, saved{gen, srcs, metas, coded})
+	}
+	for _, g := range gens {
+		checkRecover("reuse", g, nil, nil)
+	}
+
+	// Enabling retention after reuse must isolate kept generations for MoreRepairs.
+	enc.SetRetention(4, 0, 0)
+	var kept []saved
+	for gen := 0; gen < 3; gen++ {
+		srcs := make([][]byte, 6)
+		var gID uint32
+		for i := range srcs {
+			srcs[i] = make([]byte, 100+rng.Intn(900))
+			rng.Read(srcs[i])
+			gID, _ = enc.AddSource(srcs[i])
+		}
+		metas, coded := enc.Seal(1)
+		kept = append(kept, saved{gID, srcs, metas, coded})
+	}
+	for _, g := range kept {
+		moreMeta, moreCoded := enc.MoreRepairs(g.gen, 2)
+		if len(moreMeta) != 2 || len(moreCoded) != 2 {
+			t.Fatalf("retained gen %d: MoreRepairs returned %d/%d, want 2", g.gen, len(moreMeta), len(moreCoded))
+		}
+		checkRecover("retained", g, moreMeta, moreCoded)
+	}
+}
+
+// An encoder's repairs are what the field makes of its sources, with every
+// kernel: of one length, of several, of a length each, some or all of them
+// empty, for every count of repairs around the kernels' groups.
+func TestRepairsAreTheFieldsSums(t *testing.T) {
+	rng := rand.New(rand.NewSource(18))
+	with(t, func(name string) {
+		for _, lens := range [][]int{{1302}, {0}, {1302, 0}, {1302, 1302, 40}, {5, 700, 1302, 1301, 64, 62, 1}} {
+			for _, k := range []int{1, 2, 5, 33} {
+				src := make([][]byte, k)
+				for i := range src {
+					b := make([]byte, 1400)
+					rng.Read(b)
+					src[i] = b[:lens[i%len(lens)]] // others' bytes after it, as in a buffer used again
+				}
+				e := symbolSize(src)
+				for n := 1; n <= 9; n++ {
+					metas, coded := encodeRepairs(7, 3, n, src, e, true)
+					for i, c := range coded {
+						want := make([]byte, e)
+						f := coeffsFor(metas[i].Seed, k, true)
+						for j, sym := range padded(src, e) {
+							for x, v := range sym {
+								want[x] ^= product(f[j], v)
+							}
+						}
+						if !bytes.Equal(c, want) {
+							t.Fatalf("%s, %d sources of %v bytes: repair %d of %d differs", name, k, lens, i, n)
+						}
+					}
+				}
+			}
+		}
+	})
+}

@@ -123,6 +123,7 @@ func TestBuildTsubasaQuicLookWithTCPFallback(t *testing.T) {
 			"tcpFallback": true,
 			"look": "quic",
 			"lookSite": "www.cloudflare.com:443",
+			"connWindow": "16M",
 			"tcpCert": "/should/be/ignored.crt",
 			"tcpKey": "/should/be/ignored.key",
 			"clients": [
@@ -134,8 +135,8 @@ func TestBuildTsubasaQuicLookWithTCPFallback(t *testing.T) {
 	if err != nil || active != 1 {
 		t.Fatalf("buildTsubasaTOMLs failed: active=%d err=%v", active, err)
 	}
-	if !strings.Contains(exitToml, `look = "quic"`) || !strings.Contains(exitToml, `obfs = false`) || !strings.Contains(exitToml, `tcp-listen = ":15220"`) || !strings.Contains(exitToml, `map-peer-ips = true`) {
-		t.Fatalf("expected quic look + tcp-listen + map-peer-ips in exit.toml:\n%s", exitToml)
+	if !strings.Contains(exitToml, `look = "quic"`) || !strings.Contains(exitToml, `obfs = false`) || !strings.Contains(exitToml, `tcp-listen = ":15220"`) || !strings.Contains(exitToml, `map-peer-ips = true`) || !strings.Contains(exitToml, `conn-window = "16M"`) {
+		t.Fatalf("expected quic look + tcp-listen + map-peer-ips + conn-window in exit.toml:\n%s", exitToml)
 	}
 	if strings.Contains(exitToml, "tcp-cert") || strings.Contains(exitToml, "tcp-key") {
 		t.Fatalf("tcp-cert/tcp-key must be omitted when look is enabled:\n%s", exitToml)

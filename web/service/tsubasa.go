@@ -77,6 +77,7 @@ type TsubasaInboundSettings struct {
 	Transport  string          `json:"transport"`
 	PortRange   string          `json:"portRange"`
 	MaxRate     string          `json:"maxRate"`
+	ConnWindow  string          `json:"connWindow,omitempty"`
 	TCPFallback *bool           `json:"tcpFallback"`
 	TCPListen   string          `json:"tcpListen"`
 	TCPCert     string          `json:"tcpCert"`
@@ -99,14 +100,15 @@ type tsubasaTrafficSnapshot struct {
 }
 
 type tsubasaInstance struct {
-	inboundId  int
-	tag        string
-	portSpec   string
-	configHash string
-	sockPath   string
-	cmd        *exec.Cmd
-	done       chan struct{}
-	running    atomic.Bool
+	inboundId int
+	tag       string
+	portSpec  string
+	exitHash  string
+	peersHash string
+	sockPath  string
+	cmd       *exec.Cmd
+	done      chan struct{}
+	running   atomic.Bool
 }
 
 var (
@@ -469,7 +471,7 @@ func buildTsubasaFromLocalSource(targetDir, ext string) error {
 	outBin := filepath.Join(targetDir, "tsubasa-tun"+ext)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-ldflags", "-s -w", "-o", outBin, "./cmd/tsubasa-tun")
+	cmd := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-ldflags", "-s -w -X github.com/AFK-in-RL/tsubasa/version.Version=310.34", "-o", outBin, "./cmd/tsubasa-tun")
 	cmd.Dir = srcDir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -907,6 +909,15 @@ func buildTsubasaTOMLs(inbound *model.Inbound, peersPath string) (exitToml strin
 	if mr := strings.TrimSpace(cfg.MaxRate); mr != "" {
 		eb.WriteString(fmt.Sprintf("max-rate = %s\n", strconv.Quote(mr)))
 	}
+	cw := strings.TrimSpace(cfg.ConnWindow)
+	if cw == "" {
+		if totalMem := readHostTotalMemBytes(); totalMem > 0 && totalMem <= 1300*1024*1024 {
+			cw = "8M"
+		}
+	}
+	if cw != "" {
+		eb.WriteString(fmt.Sprintf("conn-window = %s\n", strconv.Quote(cw)))
+	}
 	// Real TCP/TLS dual-listen fallback is supported only with serverTransport = "udp".
 	if serverTransport == "udp" {
 		tl := strings.TrimSpace(cfg.TCPListen)
@@ -1052,12 +1063,31 @@ func (s *TsubasaService) SyncAll() error {
 			continue
 		}
 
-		h := sha256.Sum256([]byte(exitToml + "\n---\n" + peersToml))
-		hashStr := hex.EncodeToString(h[:])
+		eh := sha256.Sum256([]byte(exitToml))
+		ph := sha256.Sum256([]byte(peersToml))
+		exitHashStr := hex.EncodeToString(eh[:])
+		peersHashStr := hex.EncodeToString(ph[:])
 
-		if existing != nil && existing.running.Load() && existing.configHash == hashStr {
+		if existing != nil && existing.running.Load() && existing.exitHash == exitHashStr {
 			existing.tag = in.Tag
-			continue
+			if existing.peersHash == peersHashStr {
+				continue
+			}
+			// Tsubasa 310.29+ supports zero-downtime peer hot-reload via SIGHUP:
+			// write updated peers.toml and signal the running process without dropping other clients.
+			if err := os.WriteFile(peersPath, []byte(peersToml), 0o600); err != nil {
+				logger.Warningf("Tsubasa write peers %s failed: %v", peersPath, err)
+				setTsubasaLastError(err)
+				continue
+			}
+			if runtime.GOOS != "windows" && existing.cmd != nil && existing.cmd.Process != nil {
+				if err := sendTsubasaReloadSignal(existing.cmd.Process); err == nil {
+					existing.peersHash = peersHashStr
+					logger.Infof("Hot-reloaded Tsubasa inbound %d peers via SIGHUP (active=%d)", in.Id, activeCount)
+					setTsubasaLastError(nil)
+					continue
+				}
+			}
 		}
 
 		if existing != nil {
@@ -1077,7 +1107,7 @@ func (s *TsubasaService) SyncAll() error {
 		}
 
 		portSpec := tsubasaUDPPortSpec(in)
-		inst, err := startTsubasaInstance(bin, in.Id, in.Tag, portSpec, exitPath, sockPath, hashStr)
+		inst, err := startTsubasaInstance(bin, in.Id, in.Tag, portSpec, exitPath, sockPath, exitHashStr, peersHashStr)
 		if err != nil {
 			logger.Warningf("Tsubasa start inbound %d failed: %v", in.Id, err)
 			setTsubasaLastError(err)
@@ -1117,7 +1147,7 @@ func (s *TsubasaService) StopAll() {
 	tsubasaOnlineMu.Unlock()
 }
 
-func startTsubasaInstance(bin string, inboundId int, tag, portSpec, exitPath, sockPath, configHash string) (*tsubasaInstance, error) {
+func startTsubasaInstance(bin string, inboundId int, tag, portSpec, exitPath, sockPath, exitHash, peersHash string) (*tsubasaInstance, error) {
 	installTsubasaPortBypass(inboundId, portSpec)
 	args := []string{"-config", exitPath}
 	if runtime.GOOS != "windows" && sockPath != "" {
@@ -1140,13 +1170,14 @@ func startTsubasaInstance(bin string, inboundId int, tag, portSpec, exitPath, so
 	}
 
 	inst := &tsubasaInstance{
-		inboundId:  inboundId,
-		tag:        tag,
-		portSpec:   portSpec,
-		configHash: configHash,
-		sockPath:   sockPath,
-		cmd:        cmd,
-		done:       make(chan struct{}),
+		inboundId: inboundId,
+		tag:       tag,
+		portSpec:  portSpec,
+		exitHash:  exitHash,
+		peersHash: peersHash,
+		sockPath:  sockPath,
+		cmd:       cmd,
+		done:      make(chan struct{}),
 	}
 	inst.running.Store(true)
 
