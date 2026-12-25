@@ -85,6 +85,57 @@ install_default_xray() {
     rm -rf /tmp/xray-core /tmp/xray-core.zip
 }
 
+# Resilient download helper: retries transient GitHub/Fastly 503 errors and supports fallback URLs.
+download_file_retry() {
+    local dest="$1"
+    shift
+    local url attempt
+    for url in "$@"; do
+        for attempt in 1 2 3; do
+            rm -f "${dest}.part"
+            if curl -4fLsS --connect-timeout 15 --max-time 180 -o "${dest}.part" "${url}"; then
+                if [[ -s "${dest}.part" ]]; then
+                    mv -f "${dest}.part" "${dest}"
+                    return 0
+                fi
+            fi
+            sleep 2
+        done
+        rm -f "${dest}.part"
+    done
+    return 1
+}
+
+download_repo_file() {
+    local rel_path="$1"
+    local dest="$2"
+    download_file_retry "${dest}" \
+        "https://raw.githubusercontent.com/scssw/3xs/main/${rel_path}" \
+        "https://cdn.jsdelivr.net/gh/scssw/3xs@main/${rel_path}" \
+        "https://fastly.jsdelivr.net/gh/scssw/3xs@main/${rel_path}"
+}
+
+fetch_latest_release_tag() {
+    local tag="" attempt
+    for attempt in 1 2 3; do
+        tag=$(curl -4fsSL --connect-timeout 10 --max-time 20 "https://api.github.com/repos/scssw/3xs/releases/latest" 2>/dev/null \
+            | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/' | head -n1 || true)
+        if [[ -n "${tag}" ]]; then
+            echo "${tag}"
+            return 0
+        fi
+        # Fallback: resolve /releases/latest 302 Location header (avoids GitHub API rate limit / 503)
+        tag=$(curl -4fsSI --connect-timeout 10 --max-time 20 "https://github.com/scssw/3xs/releases/latest" 2>/dev/null \
+            | tr -d '\r' | awk -F'/tag/' 'tolower($0) ~ /^location:/ && NF>1 {print $2; exit}' || true)
+        if [[ -n "${tag}" ]]; then
+            echo "${tag}"
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+
 install_default_tsubasa() {
     local rel_tag="${1:-}"
     local target_arch="$(arch)"
@@ -110,11 +161,11 @@ install_default_tsubasa() {
     rm -rf /tmp/tsubasa-install /tmp/tsubasa.tar.gz
     mkdir -p /tmp/tsubasa-install
 
-    if ! curl -4fLsS --connect-timeout 15 --max-time 180 -o /tmp/tsubasa.tar.gz "${tsubasa_url}"; then
-        local fallback_url="https://github.com/scssw/3xs/releases/latest/download/tsubasa-linux-${target_arch}.tar.gz"
-        if [[ "${fallback_url}" != "${tsubasa_url}" ]]; then
-            curl -4fLsS --connect-timeout 15 --max-time 180 -o /tmp/tsubasa.tar.gz "${fallback_url}" || true
-        fi
+    local fallback_url="https://github.com/scssw/3xs/releases/latest/download/tsubasa-linux-${target_arch}.tar.gz"
+    if [[ "${fallback_url}" != "${tsubasa_url}" ]]; then
+        download_file_retry /tmp/tsubasa.tar.gz "${tsubasa_url}" "${fallback_url}" || true
+    else
+        download_file_retry /tmp/tsubasa.tar.gz "${tsubasa_url}" || true
     fi
 
     if [[ ! -s /tmp/tsubasa.tar.gz ]] || ! tar -xzf /tmp/tsubasa.tar.gz -C /tmp/tsubasa-install 2>/dev/null; then
@@ -1137,18 +1188,13 @@ install_x-ui() {
 
     # Download resources
     if [ $# == 0 ]; then
-        tag_version=$(curl -Ls "https://api.github.com/repos/scssw/3xs/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+        tag_version=$(fetch_latest_release_tag)
         if [[ ! -n "$tag_version" ]]; then
-            echo -e "${yellow}Trying to fetch version with IPv4...${plain}"
-            tag_version=$(curl -4 -Ls "https://api.github.com/repos/scssw/3xs/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-            if [[ ! -n "$tag_version" ]]; then
-                echo -e "${red}Failed to fetch x-ui version, it may be due to GitHub API restrictions, please try it later${plain}"
-                exit 1
-            fi
+            echo -e "${red}Failed to fetch x-ui version, it may be due to GitHub API restrictions, please try it later${plain}"
+            exit 1
         fi
         echo -e "Got x-ui latest version: ${tag_version}, beginning the installation..."
-        curl -4fLRo ${xui_folder}-linux-$(arch).tar.gz https://github.com/scssw/3xs/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz
-        if [[ $? -ne 0 ]]; then
+        if ! download_file_retry "${xui_folder}-linux-$(arch).tar.gz" "https://github.com/scssw/3xs/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz"; then
             echo -e "${red}Downloading x-ui failed, please be sure that your server can access GitHub ${plain}"
             exit 1
         fi
@@ -1164,17 +1210,12 @@ install_x-ui() {
 
         url="https://github.com/scssw/3xs/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz"
         echo -e "Beginning to install x-ui $1"
-        curl -4fLRo ${xui_folder}-linux-$(arch).tar.gz ${url}
-        if [[ $? -ne 0 ]]; then
+        if ! download_file_retry "${xui_folder}-linux-$(arch).tar.gz" "${url}"; then
             echo -e "${red}Download x-ui $1 failed, please check if the version exists ${plain}"
             exit 1
         fi
     fi
-    curl -4fLRo /usr/bin/x-ui-temp https://raw.githubusercontent.com/scssw/3xs/main/x-ui.sh
-    if [[ $? -ne 0 ]]; then
-        echo -e "${red}Failed to download x-ui.sh${plain}"
-        exit 1
-    fi
+    download_repo_file "x-ui.sh" "/usr/bin/x-ui-temp" || true
 
     # Stop x-ui service and remove old resources
     if [[ -e ${xui_folder}/ ]]; then
@@ -1208,8 +1249,16 @@ install_x-ui() {
         chmod +x x-ui bin/xray-linux-$(arch)
     fi
 
-    # Update x-ui cli and se set permission
-    mv -f /usr/bin/x-ui-temp /usr/bin/x-ui
+    # Update x-ui cli and set permission (fallback to bundled x-ui.sh if raw/CDN download failed)
+    if [[ -s /usr/bin/x-ui-temp ]] && ! head -n2 /usr/bin/x-ui-temp | grep -qiE '^<\?xml|<html'; then
+        mv -f /usr/bin/x-ui-temp /usr/bin/x-ui
+    elif [[ -f x-ui.sh ]]; then
+        cp -f x-ui.sh /usr/bin/x-ui
+        rm -f /usr/bin/x-ui-temp
+    else
+        echo -e "${red}Failed to install /usr/bin/x-ui${plain}"
+        exit 1
+    fi
     chmod +x /usr/bin/x-ui
     mkdir -p /var/log/x-ui
     config_after_install
@@ -1230,8 +1279,7 @@ install_x-ui() {
 
     if [[ $release == "alpine" ]]; then
         configure_memory_optimization
-        curl -4fLRo /etc/init.d/x-ui https://raw.githubusercontent.com/scssw/3xs/main/x-ui.rc
-        if [[ $? -ne 0 ]]; then
+        if ! download_repo_file "x-ui.rc" "/etc/init.d/x-ui"; then
             echo -e "${red}Failed to download x-ui.rc${plain}"
             exit 1
         fi
@@ -1282,18 +1330,18 @@ install_x-ui() {
             esac
         fi
 
-        # If service file not found in tar.gz, download from GitHub
+        # If service file not found in tar.gz, download from GitHub/jsDelivr
         if [ "$service_installed" = false ]; then
             echo -e "${yellow}Service files not found in tar.gz, downloading from GitHub...${plain}"
             case "${release}" in
                 ubuntu | debian | armbian)
-                    curl -4fLRo ${xui_service}/x-ui.service https://raw.githubusercontent.com/scssw/3xs/main/x-ui.service.debian > /dev/null 2>&1
+                    download_repo_file "x-ui.service.debian" "${xui_service}/x-ui.service"
                     ;;
                 arch | manjaro | parch)
-                    curl -4fLRo ${xui_service}/x-ui.service https://raw.githubusercontent.com/scssw/3xs/main/x-ui.service.arch > /dev/null 2>&1
+                    download_repo_file "x-ui.service.arch" "${xui_service}/x-ui.service"
                     ;;
                 *)
-                    curl -4fLRo ${xui_service}/x-ui.service https://raw.githubusercontent.com/scssw/3xs/main/x-ui.service.rhel > /dev/null 2>&1
+                    download_repo_file "x-ui.service.rhel" "${xui_service}/x-ui.service"
                     ;;
             esac
 
