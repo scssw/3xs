@@ -249,51 +249,35 @@ func TestOnlyPeersAreServedAndARefusedKeyIsNamed(t *testing.T) {
 	}
 }
 
-// The stream transport enforces the same binding.
-func TestPeerBindingHoldsOnTheStreamTransport(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	cfg, aliceKey, bobKey := peerHubConfig(false)
-	dev := &swapEchoDevice{ch: make(chan []byte, 64), done: make(chan struct{})}
-	defer close(dev.done)
-	udp := udpListen(t)
-	defer udp.Close()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go func() { _ = RunDualTunServer(ctx, udp, ln, dev, cfg) }()
-
-	stream := func(psk []byte) *chanApp {
-		ccfg := cfg
-		ccfg.PSK, ccfg.Peers = psk, nil
-		app := &chanApp{in: make(chan []byte, 8), out: make(chan []byte, 8)}
-		if err := NewStreamClient(app, StreamDialer(ln.Addr().String(), nil), ccfg).Start(ctx); err != nil {
-			t.Fatal(err)
-		}
-		return app
-	}
-	got := func(app *chanApp, wait time.Duration) string {
-		select {
-		case p := <-app.out:
-			return string(p[20:])
-		case <-time.After(wait):
-			return ""
-		}
-	}
-	alice, bob := stream(aliceKey), stream(bobKey)
-	alice.in <- innerPkt("10.9.0.2", "8.8.8.8", []byte("alice-1"))
-	if g := got(alice, 2*time.Second); g != "alice-1" {
-		t.Fatalf("alice, from her own address, received %q", g)
-	}
-	bob.in <- innerPkt("10.9.0.2", "8.8.8.8", []byte("bob-as-alice"))
-	if g := got(bob, 400*time.Millisecond); g != "" {
-		t.Fatalf("bob received %q for a packet sent from the address bound to alice", g)
-	}
-	alice.in <- innerPkt("10.9.0.2", "8.8.8.8", []byte("alice-2"))
-	if g := got(alice, 2*time.Second); g != "alice-2" {
-		t.Fatalf("after the attempt alice received %q", g)
+// A whole client under a refused key, whatever it wears, hears nothing for as long as it
+// asks, and the server goes on serving the others.
+func TestAClientUnderARefusedKeyIsLeftToItself(t *testing.T) {
+	was := handshakeTimeout
+	handshakeTimeout = 600 * time.Millisecond
+	defer func() { handshakeTimeout = was }()
+	for name, dressed := range map[string]bool{"bare": false, "obfuscated": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			served, refused := crypto.DerivePSK("the key that is served"), crypto.DerivePSK("the key that is not")
+			wire := udpListen(t)
+			defer wire.Close()
+			go NewServer(wire, startEcho(ctx, t), Config{PSK: served, Peers: []Peer{{Name: "gone", PSK: refused, Refuse: "taken off the server"}}, MaxWire: 1452}).Run(ctx)
+			at := wire.LocalAddr().(*net.UDPAddr)
+			dial := func(psk []byte) error {
+				w, _, _, err := dialFirst([]*net.UDPAddr{at, at, at, at}, Config{PSK: psk, MaxWire: 1452, Obfs: dressed}, nil)
+				if err == nil {
+					w.Close()
+				}
+				return err
+			}
+			if err := dial(refused); !isTimeout(err) {
+				t.Fatalf("under the refused key: %v", err)
+			}
+			if err := dial(served); err != nil {
+				t.Fatalf("and then under the other: %v", err)
+			}
+		})
 	}
 }
 
@@ -319,10 +303,11 @@ func TestAClientBackFromAnotherPortIsTriedUnderItsKeyFirst(t *testing.T) {
 			if err := cli.Start(ctx); err != nil {
 				t.Fatal(err)
 			}
+			defer func() { cancel(); cli.Wait() }() // it reads what the next test may set (quickTrials)
 			s.keys.gate.mu.Lock()
 			s.keys.gate.credit, s.keys.gate.at = -time.Hour, time.Now()
 			s.keys.gate.mu.Unlock()
-			d := cli.dialServer(0)
+			d := cli.dialServer(0, nil)
 			if d.err != nil {
 				t.Fatalf("every key's trial held back: the client's next session, from another port, was not made: %v", d.err)
 			}

@@ -6,15 +6,27 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"net/netip"
+	"slices"
 	"testing"
 )
 
 var (
-	cIP = [4]byte{10, 0, 0, 1}
-	sIP = [4]byte{10, 0, 0, 2}
+	cIP = netip.MustParseAddr("10.0.0.1")
+	sIP = netip.MustParseAddr("10.0.0.2")
+	c6  = netip.MustParseAddr("2001:db8::1")
+	s6  = netip.MustParseAddr("2001:db8::2")
 )
 
-func TestPacketRoundTrip(t *testing.T) {
+// overBoth runs a test between two ends over IPv4 and over IPv6.
+func overBoth(t *testing.T, f func(t *testing.T, cIP, sIP netip.Addr)) {
+	t.Run("IPv4", func(t *testing.T) { f(t, cIP, sIP) })
+	t.Run("IPv6", func(t *testing.T) { f(t, c6, s6) })
+}
+
+func TestPacketRoundTrip(t *testing.T) { overBoth(t, testPacketRoundTrip) }
+
+func testPacketRoundTrip(t *testing.T, cIP, sIP netip.Addr) {
 	in := segment{
 		srcIP: cIP, dstIP: sIP, srcPort: 40000, dstPort: 443,
 		seq: 0x11223344, ack: 0x55667788, flags: flagPSH | flagACK,
@@ -34,7 +46,9 @@ func TestPacketRoundTrip(t *testing.T) {
 	}
 }
 
-func TestChecksumRejectsCorruption(t *testing.T) {
+func TestChecksumRejectsCorruption(t *testing.T) { overBoth(t, testChecksumRejectsCorruption) }
+
+func testChecksumRejectsCorruption(t *testing.T, cIP, sIP netip.Addr) {
 	pkt := buildPacket(segment{srcIP: cIP, dstIP: sIP, srcPort: 1, dstPort: 2, seq: 9, flags: flagACK, payload: []byte("abcd")})
 	pkt[len(pkt)-1] ^= 0xFF // flip a payload byte
 	if _, err := parsePacket(pkt); err != errChecksum {
@@ -57,50 +71,55 @@ func TestInvalidIPTotalLengthRejected(t *testing.T) {
 			t.Fatalf("total length %d: got %v, want errShort", total, err)
 		}
 	}
+	pkt = buildPacket(segment{srcIP: c6, dstIP: s6, srcPort: 1, dstPort: 2, flags: flagACK})
+	for _, n := range []uint16{0, tcpHdrLen - 1, tcpHdrLen + 1} {
+		bad := append([]byte(nil), pkt...)
+		binary.BigEndian.PutUint16(bad[4:6], n)
+		if _, err := parsePacket(bad); err != errShort {
+			t.Fatalf("over IPv6, length %d: got %v, want errShort", n, err)
+		}
+	}
+	if _, err := parsePacket(pkt[:ipv6HdrLen-1]); err == nil {
+		t.Fatal("half a header was read")
+	}
 }
 
-// drives the 3-way handshake between a client and server Endpoint; fatal if it
-// does not complete.
-func handshake(t *testing.T, cli, srv *Endpoint) {
+// meet is the two ends of a connection: a client's, and a server's as its system, a Linux, leaves it to it. The client's
+// first number is 1000 and the server's isn.
+func meet(t *testing.T, cIP, sIP netip.Addr, isn uint32) (cli, srv *Endpoint) {
 	t.Helper()
-	syn := cli.Open()
-	if syn == nil {
-		t.Fatal("Open returned no SYN")
+	cli = NewEndpoint(cIP, 40000, sIP, 443, 1000)
+	syn, err := parsePacket(cli.Open())
+	if err != nil || syn.flags != flagSYN {
+		t.Fatalf("Open returned no SYN: %+v, %v", syn, err)
 	}
-	synack, _ := srv.OnPacket(syn)
-	if len(synack) != 1 {
-		t.Fatalf("server should answer SYN with SYN-ACK, got %d packets", len(synack))
+	mss := mssTo(cIP)
+	ack, _ := cli.OnPacket(buildPacket(segment{srcIP: sIP, dstIP: cIP, srcPort: 443, dstPort: 40000, seq: isn, ack: syn.seq + 1, flags: flagSYN | flagACK,
+		options: []byte{2, 4, byte(mss >> 8), byte(mss), 1, 1, 4, 2, 1, 3, 3, 7}, window: uint16(whole(65535, mss)), ttl: 64}))
+	if a, err := parsePacket(ack); err != nil || a.flags != flagACK || a.seq != 1001 || a.ack != isn+1 || !cli.Established() {
+		t.Fatalf("the client answers the SYN-ACK with %+v, %v", a, err)
 	}
-	ack, _ := cli.OnPacket(synack[0])
-	if !cli.Established() {
-		t.Fatal("client not established after SYN-ACK")
-	}
-	if len(ack) != 1 {
-		t.Fatalf("client should answer SYN-ACK with ACK, got %d", len(ack))
-	}
-	srv.OnPacket(ack[0])
-	if !srv.Established() {
-		t.Fatal("server not established after ACK")
-	}
+	srv = NewEndpoint(sIP, 443, cIP, 40000, isn+1)
+	srv.isServer, srv.st, srv.rcvSeq, srv.theirs, srv.own, srv.hops = true, stateEstab, 1001, dialerScale, 7, 64
+	srv.win = whole(srv.synWindow(), 1<<7)
+	return cli, srv
 }
 
-func TestHandshakeAndExchange(t *testing.T) {
-	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000, false)
-	srv := NewEndpoint(sIP, 443, cIP, 40000, 5000, true)
-	handshake(t, cli, srv)
+func TestHandshakeAndExchange(t *testing.T) { overBoth(t, testHandshakeAndExchange) }
 
-	if _, d := srv.OnPacket(cli.Seal([]byte("hello"))); len(d) != 1 || string(d[0]) != "hello" {
+func testHandshakeAndExchange(t *testing.T, cIP, sIP netip.Addr) {
+	cli, srv := meet(t, cIP, sIP, 5000)
+
+	if _, d := srv.OnPacket(cli.Seal([]byte("hello"))); string(d) != "hello" {
 		t.Fatalf("server should deliver client data, got %v", d)
 	}
-	if _, d := cli.OnPacket(srv.Seal([]byte("world!"))); len(d) != 1 || string(d[0]) != "world!" {
+	if _, d := cli.OnPacket(srv.Seal([]byte("world!"))); string(d) != "world!" {
 		t.Fatalf("client should deliver server reply, got %v", d)
 	}
 }
 
 func TestDataSeqAdvancesLikeAStream(t *testing.T) {
-	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000, false)
-	srv := NewEndpoint(sIP, 443, cIP, 40000, 5000, true)
-	handshake(t, cli, srv)
+	cli, _ := meet(t, cIP, sIP, 5000)
 
 	p1, _ := parsePacket(cli.Seal([]byte("ABCDE"))) // 5 bytes
 	p2, _ := parsePacket(cli.Seal([]byte("XYZ")))   // 3 bytes
@@ -118,9 +137,7 @@ func TestDataSeqAdvancesLikeAStream(t *testing.T) {
 }
 
 func TestResetClosesPeer(t *testing.T) {
-	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000, false)
-	srv := NewEndpoint(sIP, 443, cIP, 40000, 5000, true)
-	handshake(t, cli, srv)
+	cli, srv := meet(t, cIP, sIP, 5000)
 	srv.OnPacket(cli.Reset())
 	if srv.Established() {
 		t.Fatal("server should be closed after RST")
@@ -134,27 +151,25 @@ func TestResetClosesPeer(t *testing.T) {
 // connection; one in the window is answered with an acknowledgement, as a
 // stack answers it; only one at the very byte expected next ends it.
 func TestAResetOffTheByteExpectedDoesNotEndTheConnection(t *testing.T) {
-	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000, false)
-	srv := NewEndpoint(sIP, 443, cIP, 40000, 5000, true)
-	handshake(t, cli, srv)
+	cli, srv := meet(t, cIP, sIP, 5000)
 	srv.OnPacket(cli.Seal([]byte("hello")))
 	reset := func(seq uint32) []byte {
 		return buildPacket(segment{srcIP: cIP, dstIP: sIP, srcPort: 40000, dstPort: 443, seq: seq, ack: 5001, flags: flagRST | flagACK, ttl: 64})
 	}
 	next := uint32(1001 + 5)
 	for _, seq := range []uint32{3, 0, next - 1, next + 1<<30} {
-		if send, _ := srv.OnPacket(reset(seq)); len(send) != 0 || !srv.Established() {
-			t.Fatalf("a reset at %d, outside the window that begins at %d, was taken (closed %v, %d answers)", seq, next, !srv.Established(), len(send))
+		if send, _ := srv.OnPacket(reset(seq)); send != nil || !srv.Established() {
+			t.Fatalf("a reset at %d, outside the window that begins at %d, was taken (closed %v, answered %v)", seq, next, !srv.Established(), send != nil)
 		}
 	}
 	send, _ := srv.OnPacket(reset(next + 100))
-	if !srv.Established() || len(send) != 1 {
-		t.Fatalf("a reset in the window but off the byte expected: closed %v, %d answers", !srv.Established(), len(send))
+	if !srv.Established() || send == nil {
+		t.Fatalf("a reset in the window but off the byte expected: closed %v, answered %v", !srv.Established(), send != nil)
 	}
-	if a, err := parsePacket(send[0]); err != nil || a.flags != flagACK || a.ack != next {
+	if a, err := parsePacket(send); err != nil || a.flags != flagACK || a.ack != next {
 		t.Fatalf("the answer to it is not an acknowledgement of byte %d: %+v %v", next, a, err)
 	}
-	if _, d := srv.OnPacket(cli.Seal([]byte("still"))); len(d) != 1 {
+	if _, d := srv.OnPacket(cli.Seal([]byte("still"))); d == nil {
 		t.Fatal("the connection did not go on after the resets")
 	}
 	srv.OnPacket(reset(next + 5))
@@ -163,91 +178,90 @@ func TestAResetOffTheByteExpectedDoesNotEndTheConnection(t *testing.T) {
 	}
 }
 
-// Before the handshake is over: the client takes a reset that answers its
-// SYN, and no other.
+// Before the handshake is over the client takes a reset that answers its SYN, and no other, for a no, and asks again.
 func TestAResetThatDoesNotAnswerTheSYNIsDropped(t *testing.T) {
-	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000, false)
+	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000)
 	cli.Open()
 	refuse := func(ack uint32) []byte {
 		return buildPacket(segment{srcIP: sIP, dstIP: cIP, srcPort: 443, dstPort: 40000, ack: ack, flags: flagRST | flagACK, ttl: 64})
 	}
 	cli.OnPacket(refuse(77))
-	if cli.st != stateSynSent {
+	if cli.refused() {
 		t.Fatal("a reset that does not answer the SYN was taken")
 	}
 	cli.OnPacket(refuse(1001))
-	if cli.st != stateClosed {
+	if !cli.refused() {
 		t.Fatal("a reset that answers the SYN was not taken")
 	}
-	// And the server, its SYN-ACK sent: one at the byte after the SYN.
-	cli = NewEndpoint(cIP, 40000, sIP, 443, 1000, false)
-	srv := NewEndpoint(sIP, 443, cIP, 40000, 5000, true)
-	srv.OnPacket(cli.Open())
-	abort := func(seq uint32) []byte {
-		return buildPacket(segment{srcIP: cIP, dstIP: sIP, srcPort: 40000, dstPort: 443, seq: seq, flags: flagRST, ttl: 64})
+	if syn, err := parsePacket(cli.Open()); err != nil || syn.flags != flagSYN || syn.seq != 1000 {
+		t.Fatalf("refused, it does not ask again: %+v, %v", syn, err)
 	}
-	srv.OnPacket(abort(1000 + 1<<20))
-	if srv.st != stateSynRcvd {
-		t.Fatal("a reset off the byte after the SYN was taken")
+}
+
+// A SYN is no part of a connection that is made: it is answered with where that is, and who knows of no such connection
+// resets it, by the number that ends it.
+func TestAPortUsedAnewEndsTheConnectionBefore(t *testing.T) {
+	_, srv := meet(t, cIP, sIP, 5000)
+	anew := NewEndpoint(cIP, 40000, sIP, 443, 77)
+	ask, _ := srv.OnPacket(anew.Open())
+	if a, err := parsePacket(ask); err != nil || a.flags != flagACK || a.seq != 5001 || a.ack != 1001 || !srv.Established() {
+		t.Fatalf("a SYN on a connection that is made is answered with %+v, %v", a, err)
 	}
-	srv.OnPacket(abort(1001))
-	if srv.st != stateClosed {
-		t.Fatal("a reset at the byte after the SYN was not taken")
+	no, _ := anew.OnPacket(ask)
+	if r, err := parsePacket(no); err != nil || r.flags != flagRST || r.seq != 1001 || anew.Established() {
+		t.Fatalf("and that with %+v, %v", r, err)
+	}
+	if srv.OnPacket(no); srv.Established() {
+		t.Fatal("the connection before is there still")
+	}
+	if again, err := parsePacket(anew.Open()); err != nil || again.flags != flagSYN || again.seq != 77 {
+		t.Fatalf("it does not ask again: %+v, %v", again, err)
 	}
 }
 
 func TestSealNilBeforeHandshake(t *testing.T) {
-	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000, false)
+	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000)
 	if cli.Seal([]byte("early")) != nil {
 		t.Fatal("Seal before established must return nil")
 	}
 }
 
-// The SYNs say what real stacks say: the dialer's as a desktop running
-// Windows, the listener's as a Linux server answering it.
-func TestTheSYNsSayWhatStacksSay(t *testing.T) {
-	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000, false)
-	srv := NewEndpoint(sIP, 443, cIP, 40000, 5000, true)
-	syn := cli.Open()
-	s, err := parsePacket(syn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []byte{2, 4, 5, 0xb4, 1, 3, 3, 8, 1, 1, 4, 2}; !bytes.Equal(s.options, want) || s.window != 64240 || s.ttl != 128 || s.id == 0 || syn[6] != 0x40 {
-		t.Fatalf("the dialer's SYN: options %v (want %v), window %d, time to live %d, identification %d, flags byte %#x", s.options, want, s.window, s.ttl, s.id, syn[6])
-	}
-	out, _ := srv.OnPacket(syn)
-	if len(out) != 1 {
-		t.Fatalf("%d packets answered the SYN", len(out))
-	}
-	a, err := parsePacket(out[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []byte{2, 4, 5, 0xb4, 1, 1, 4, 2, 1, 3, 3, 7}; !bytes.Equal(a.options, want) || a.window != 64240 || a.ttl != 64 || a.id != 0 {
-		t.Fatalf("the listener's SYN-ACK: options %v (want %v), window %d, time to live %d, identification %d", a.options, want, a.window, a.ttl, a.id)
-	}
-	// The handshake's last packet and the data after it have no options, and
-	// each end's window is to its own scale.
-	out, _ = cli.OnPacket(out[0])
-	ack, _ := parsePacket(out[0])
-	if len(ack.options) != 0 || ack.window != 262656>>8 || ack.id != s.id+1 {
-		t.Fatalf("the dialer's ACK: options %v, window field %d (want %d), identification %d after %d", ack.options, ack.window, 262656>>8, ack.id, s.id)
-	}
-	srv.OnPacket(out[0])
-	d1, _ := parsePacket(srv.Seal([]byte("one")))
-	d2, _ := parsePacket(srv.Seal([]byte("two")))
-	if len(d1.options) != 0 || d1.window != 64128>>7 || d1.id == 0 || d2.id != d1.id+1 {
-		t.Fatalf("the listener's data: options %v, window field %d (want %d), identifications %d and %d", d1.options, d1.window, 64128>>7, d1.id, d2.id)
+// The dialer says what a desktop running Windows says: with its SYN, with the last packet of the handshake and with the data
+// behind it, which have no options and a window to its scale. Over IPv6 a segment carries 20 bytes less and the windows are of
+// such segments; there is no identification, but a label that is the flow's.
+func TestTheDialerSaysWhatWindowsSays(t *testing.T) {
+	for _, c := range []struct {
+		from, to      netip.Addr
+		options       []byte
+		syn, window   uint16
+		hops          uint8
+		counts, label bool
+	}{
+		{cIP, sIP, []byte{2, 4, 5, 0xb4, 1, 3, 3, 8, 1, 1, 4, 2}, 64240, 262656 >> 8, 128, true, false},
+		{c6, s6, []byte{2, 4, 5, 0xa0, 1, 3, 3, 8, 1, 1, 4, 2}, 64800, 263424 >> 8, 64, false, true},
+	} {
+		cli := NewEndpoint(c.from, 40000, c.to, 443, 1000)
+		syn := cli.Open()
+		s, err := parsePacket(syn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(s.options, c.options) || s.window != c.syn || s.ttl != c.hops || (s.id != 0) != c.counts || (s.label != 0) != c.label || c.counts && syn[6] != 0x40 {
+			t.Fatalf("the SYN: options %v (want %v), window %d, time to live %d, identification %d, label %#x", s.options, c.options, s.window, s.ttl, s.id, s.label)
+		}
+		cli, _ = meet(t, c.from, c.to, 5000)
+		one, _ := parsePacket(cli.Seal([]byte("one")))
+		two, _ := parsePacket(cli.Seal([]byte("two")))
+		if len(one.options) != 0 || one.window != c.window || one.label != two.label || c.counts && two.id != one.id+1 {
+			t.Fatalf("data: options %v, window field %d (want %d), identifications %d and %d, labels %#x and %#x", one.options, one.window, c.window, one.id, two.id, one.label, two.label)
+		}
 	}
 }
 
 // A window is what a receive buffer has free: it is less by what has arrived
 // since the end last sent, and the buffer grows as half of it arrives.
 func TestTheWindowMovesWithWhatArrives(t *testing.T) {
-	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000, false)
-	srv := NewEndpoint(sIP, 443, cIP, 40000, 5000, true)
-	handshake(t, cli, srv)
+	cli, srv := meet(t, cIP, sIP, 5000)
 	field := func() uint16 {
 		s, _ := parsePacket(cli.Seal([]byte("x")))
 		return s.window
@@ -281,9 +295,7 @@ func TestTheWindowMovesWithWhatArrives(t *testing.T) {
 // What is acknowledged does not go back when a segment arrives out of its
 // order.
 func TestTheAcknowledgementDoesNotGoBack(t *testing.T) {
-	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000, false)
-	srv := NewEndpoint(sIP, 443, cIP, 40000, 5000, true)
-	handshake(t, cli, srv)
+	cli, srv := meet(t, cIP, sIP, 5000)
 	first, second := srv.Seal(make([]byte, 500)), srv.Seal(make([]byte, 500))
 	cli.OnPacket(second)
 	cli.OnPacket(first)
@@ -293,71 +305,81 @@ func TestTheAcknowledgementDoesNotGoBack(t *testing.T) {
 	}
 }
 
-// An end that says nothing with its SYN -- an earlier build -- is answered
-// in kind, and no window is scaled.
-func TestAPeerWithoutOptionsIsAnsweredWithoutScale(t *testing.T) {
-	srv := NewEndpoint(sIP, 443, cIP, 40000, 5000, true)
-	bare := buildPacket(segment{srcIP: cIP, dstIP: sIP, srcPort: 40000, dstPort: 443, seq: 1000, flags: flagSYN, window: 0xFFFF, ttl: 64})
-	out, _ := srv.OnPacket(bare)
-	a, _ := parsePacket(out[0])
-	if want := []byte{2, 4, 5, 0xb4}; !bytes.Equal(a.options, want) {
-		t.Fatalf("the SYN-ACK to a SYN without options has options %v, want %v", a.options, want)
-	}
-	srv.OnPacket(buildPacket(segment{srcIP: cIP, dstIP: sIP, srcPort: 40000, dstPort: 443, seq: 1001, ack: 5001, flags: flagACK, window: 0xFFFF, ttl: 64}))
-	if d, _ := parsePacket(srv.Seal([]byte("x"))); d.window != 64128 {
-		t.Fatalf("a window with no scale agreed is %d in the field, want the %d it is", d.window, 64128)
-	}
-	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000, false)
+// Where the other end offers no scale no window is scaled.
+func TestAWindowIsNotScaledForWhoDoesNot(t *testing.T) {
+	cli := NewEndpoint(cIP, 40000, sIP, 443, 1000)
 	cli.Open()
 	cli.OnPacket(buildPacket(segment{srcIP: sIP, dstIP: cIP, srcPort: 443, dstPort: 40000, seq: 5000, ack: 1001, flags: flagSYN | flagACK, window: 0xFFFF, ttl: 64}))
 	if d, _ := parsePacket(cli.Seal([]byte("x"))); d.window != 0xFFFF {
 		t.Fatalf("the dialer's window with no scale agreed is %d in the field, want %d", d.window, 0xFFFF)
 	}
+	for _, c := range []struct {
+		opts  []byte
+		mss   uint32
+		scale int8
+	}{{nil, 536, -1}, {[]byte{2, 4, 5, 0xb4}, 1460, -1}, {[]byte{2, 4, 5, 0xb4, 1, 3, 3, 9}, 1460, 9}, {[]byte{3, 3, 20, 2, 4, 5, 0x78}, 1400, 14},
+		{[]byte{0, 3, 3, 9}, 536, -1}, {[]byte{2, 1, 3, 3, 9}, 536, -1}, {[]byte{1, 3}, 536, -1}, {[]byte{2, 4, 0, 0}, 1, -1}} {
+		if mss, scale := offered(c.opts); mss != c.mss || scale != c.scale {
+			t.Errorf("of options %v a segment is of %d and the scale %d, want %d and %d", c.opts, mss, scale, c.mss, c.scale)
+		}
+	}
 }
 
-// Another stack's packets go out as a Linux server's: "don't fragment" on
-// all, a SYN-ACK with Linux's window and identification 0, and after it an
-// identification that counts up, each connection from a start of its own.
-func TestAnotherStacksPacketsGoOutAsLinuxs(t *testing.T) {
-	l := NewLinuxLook()
-	pkt := func(flags uint8, port uint16, opts []byte, id uint16) []byte {
-		b := buildPacket(segment{srcIP: sIP, dstIP: cIP, srcPort: 443, dstPort: port, seq: 9, ack: 5, flags: flags, options: opts, window: 29184, id: id, ttl: 64})
-		b[6] = 0 // the other stack did not say "don't fragment"
-		return b
-	}
-	ts := []byte{2, 4, 5, 0xb4, 4, 2, 8, 10, 1, 2, 3, 4, 5, 6, 7, 8, 1, 3, 3, 7}
-	plain := []byte{2, 4, 5, 0xb4, 1, 1, 4, 2, 1, 3, 3, 7}
-	for _, c := range []struct {
-		opts   []byte
-		window uint16
-	}{{ts, 65160}, {plain, 64240}} {
-		out := l.Out(pkt(flagSYN|flagACK, 40000, c.opts, 19089))
-		s, err := parsePacket(out)
-		if err != nil {
-			t.Fatal(err)
+// What is said as a stream goes as a stack sends what it is given to write: in whole segments, as long as both ends take
+// them, and the last alone is pushed. Said again it has the numbers it had. More than a segment that has come is acknowledged by
+// itself, and less is not. Of a connection that was reset nothing goes.
+func TestAStreamGoesAsAStackSendsIt(t *testing.T) { overBoth(t, testAStreamGoesAsAStackSendsIt) }
+
+func testAStreamGoesAsAStackSendsIt(t *testing.T, cIP, sIP netip.Addr) {
+	for _, c := range []struct{ own, theirs, want int }{{1460, 1440, 1440}, {1380, 1440, 1380}, {1460, 1360, 1360}} {
+		cli := NewEndpoint(cIP, 40000, sIP, 443, 1000)
+		cli.mss = uint32(c.own)
+		syn, _ := parsePacket(cli.Open())
+		if mss, _ := offered(syn.options); int(mss) != c.own {
+			t.Fatalf("its SYN takes %d in a segment, want %d", mss, c.own)
 		}
-		if out[6]&0x40 == 0 || s.id != 0 || s.window != c.window || string(s.options) != string(c.opts) || s.ttl != 64 {
-			t.Fatalf("a SYN-ACK went out with DF %v, id %d, window %d (want %d), options %v", out[6]&0x40 != 0, s.id, s.window, c.window, s.options)
-		}
-	}
-	ids := map[uint16][]uint16{}
-	for i := 0; i < 3; i++ {
-		for _, port := range []uint16{40000, 40001} {
-			out := l.Out(pkt(flagACK, port, nil, 0))
-			s, err := parsePacket(out)
-			if err != nil || out[6]&0x40 == 0 || s.window != 29184 {
-				t.Fatalf("a segment went out as %+v, DF %v (%v)", s, out[6]&0x40 != 0, err)
+		cli.OnPacket(buildPacket(segment{srcIP: sIP, dstIP: cIP, srcPort: 443, dstPort: 40000, seq: 5000, ack: 1001, flags: flagSYN | flagACK,
+			options: []byte{2, 4, byte(c.theirs >> 8), byte(c.theirs)}, window: 64000, ttl: 64}))
+		hello := make([]byte, 1955)
+		rand.Read(hello)
+		sent := func(pkts [][]byte, most int) {
+			t.Helper()
+			at, got := uint32(1001), []byte(nil)
+			for i, p := range pkts {
+				s, err := parsePacket(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				last := i == len(pkts)-1
+				if s.seq != at || !last && len(s.payload) != most || len(s.payload) > most || (s.flags&flagPSH != 0) != last {
+					t.Fatalf("segment %d of %d: %d bytes at %d, flags %x; want %d at %d", i, len(pkts), len(s.payload), s.seq, s.flags, most, at)
+				}
+				at, got = at+uint32(len(s.payload)), append(got, s.payload...)
 			}
-			ids[port] = append(ids[port], s.id)
+			if !bytes.Equal(got, hello) {
+				t.Fatalf("%d bytes went of %d, or others", len(got), len(hello))
+			}
 		}
-	}
-	for port, got := range ids {
-		if got[1] != got[0]+1 || got[2] != got[1]+1 {
-			t.Fatalf("the identifications of the connection to port %d do not count up: %v", port, got)
+		sent(cli.say(hello), c.want)
+		sent(cli.again(1001, hello, 1500), c.want)
+		sent(cli.again(1001, hello, againMost), min(c.want, againMost))
+		if s, _ := parsePacket(cli.Seal([]byte("x"))); s.seq != 1001+1955 {
+			t.Fatalf("what is said then has the number %d", s.seq)
 		}
-	}
-	if ids[40000][0] == ids[40001][0] {
-		t.Fatalf("two connections' identifications began at the same %d", ids[40000][0])
+		for _, n := range []int{c.want, 1} {
+			cli.OnPacket(buildPacket(segment{srcIP: sIP, dstIP: cIP, srcPort: 443, dstPort: 40000, seq: cli.rcvSeq, ack: 1001, flags: flagACK, payload: make([]byte, n), window: 9, ttl: 64}))
+			ack := cli.acks(5001)
+			if n == c.want && ack != nil {
+				t.Fatal("one segment is acknowledged by itself")
+			}
+			if a, err := parsePacket(ack); n == 1 && (err != nil || a.flags != flagACK || len(a.payload) != 0 || a.ack != uint32(5001+c.want+1)) {
+				t.Fatalf("more than a segment is acknowledged with %+v, %v", a, err)
+			}
+		}
+		cli.OnPacket(buildPacket(segment{srcIP: sIP, dstIP: cIP, srcPort: 443, dstPort: 40000, seq: cli.rcvSeq, flags: flagRST, ttl: 64}))
+		if cli.say(hello) != nil || cli.again(1001, hello, 1500) != nil || cli.acks(5001) != nil {
+			t.Fatal("something is said on a connection that was reset")
+		}
 	}
 }
 
@@ -382,11 +404,120 @@ func TestChecksumIsTheSumOfPairs(t *testing.T) {
 				t.Fatalf("%d bytes %x: %#04x, want %#04x", n, b, got, want)
 			}
 		}
-		tcp, src, dst := make([]byte, 20), [4]byte{192, 0, 2, 1}, [4]byte{198, 51, 100, 2}
-		rand.Read(tcp)
-		all := append(append(append(append([]byte{}, src[:]...), dst[:]...), 0, 6, 0, byte(20+n)), tcp...)
-		if got, want := tcpChecksum(src, dst, tcp, b), pairs(append(all, b...)); got != want {
-			t.Fatalf("a segment with %d bytes: %#04x, want %#04x", n, got, want)
+		for _, ends := range [][2]netip.Addr{{cIP, sIP}, {c6, s6}} {
+			pkt := buildPacket(segment{srcIP: ends[0], dstIP: ends[1], srcPort: 7, dstPort: uint16(n), seq: 1 << 30, window: 9, payload: b})
+			tcp := bytes.Clone(pkt[len(pkt)-n-20:])
+			got := binary.BigEndian.Uint16(tcp[16:])
+			tcp[16], tcp[17] = 0, 0
+			all := append(append(ends[0].AsSlice(), ends[1].AsSlice()...), 0, 6, 0, byte(20+n))
+			if want := pairs(append(all, tcp...)); got != want {
+				t.Fatalf("a segment from %v with %d bytes: %#04x, want %#04x", ends[0], n, got, want)
+			}
 		}
+	}
+}
+
+// joinedAsACardDoes is several segments of one run as one packet: the first's header, with the
+// length of all, and in the checksum's place the sum of what is beside the segment.
+func joinedAsACardDoes(t *testing.T, pkts [][]byte) []byte {
+	t.Helper()
+	all := bytes.Clone(pkts[0])
+	for _, p := range pkts[1:] {
+		prev, _ := parsePacket(all)
+		next, err := parsePacket(p)
+		if err != nil || next.seq != prev.seq+uint32(len(prev.payload)) || next.ack != prev.ack || next.window != prev.window {
+			t.Fatalf("a segment no card would join to those before it: %+v after %+v (%v)", next, prev, err)
+		}
+		all = append(all, next.payload...)
+		tcp := len(all) - len(prev.whole) - len(next.payload)
+		all[tcp+13] |= next.flags
+		if prev.srcIP.Is4() {
+			binary.BigEndian.PutUint16(all[2:], uint16(len(all)))
+		} else {
+			binary.BigEndian.PutUint16(all[4:], uint16(len(all)-tcp))
+		}
+		binary.BigEndian.PutUint16(all[tcp+16:], ^finish(pseudo(prev.srcIP, prev.dstIP, len(all)-tcp)))
+	}
+	return all
+}
+
+// Records that go in a run go as a stack sends one, the last alone pushed, and are taken apart
+// again where a stack or a card has joined them. Anything else ends what is joined.
+func TestARunOfRecordsIsTakenApart(t *testing.T) { overBoth(t, testARunOfRecordsIsTakenApart) }
+
+func testARunOfRecordsIsTakenApart(t *testing.T, cIP, sIP netip.Addr) {
+	cli, srv := meet(t, cIP, sIP, 5000)
+	rec := func(n int) []byte {
+		b := make([]byte, 5+n)
+		rand.Read(b)
+		b[0], b[1], b[2] = 0x17, 3, 3
+		binary.BigEndian.PutUint16(b[3:], uint16(n))
+		return b
+	}
+	plain := make([]byte, 700)
+	rand.Read(plain)
+	plain[0] = 1
+	run := [][]byte{rec(1400), rec(1400), rec(1400), rec(90), plain, rec(1400), rec(1000)}
+	segments := func(joined bool) (pkts [][]byte, pushed []bool) {
+		hdr := make([][hdrMost]byte, len(run))
+		long := srv.seal(hdr, run, joined)
+		if long == 0 {
+			t.Fatal("not established")
+		}
+		for i, d := range run {
+			pkts = append(pkts, append(hdr[i][:long:long], d...))
+			s, err := parsePacket(pkts[i])
+			if err != nil {
+				t.Fatal(err)
+			}
+			pushed = append(pushed, s.flags&flagPSH != 0)
+		}
+		return pkts, pushed
+	}
+	for _, joined := range []bool{false, true} {
+		pkts, pushed := segments(joined)
+		var got [][]byte
+		for i := 0; i < len(pkts); { // joined up to a push
+			j := i
+			for !pushed[j] {
+				j++
+			}
+			_, more := cli.OnPacket(joinedAsACardDoes(t, pkts[i:j+1]))
+			for len(more) > 0 {
+				var d []byte
+				d, more = cut(more)
+				got = append(got, d)
+			}
+			i = j + 1
+		}
+		if !slices.EqualFunc(got, run, bytes.Equal) {
+			t.Fatalf("joined %v: %d datagrams came of %d, or not as they went", joined, len(got), len(run))
+		}
+		want := []bool{false, false, false, false, true, false, true}
+		if !joined {
+			want = slices.Repeat([]bool{true}, len(run))
+		}
+		if !slices.Equal(pushed, want) {
+			t.Fatalf("joined %v: pushed %v, want %v", joined, pushed, want)
+		}
+	}
+	if s, _ := parsePacket(cli.Seal([]byte("x"))); s.ack != 5001+2*uint32(len(slices.Concat(run...))) {
+		t.Fatalf("%d is acknowledged", s.ack)
+	}
+}
+
+// What has arrived is not acknowledged by a segment whose number the way has spoilt.
+func TestASpoiltNumberIsNotAcknowledged(t *testing.T) {
+	cli, srv := meet(t, cIP, sIP, 5000)
+	p := srv.Seal([]byte("hello"))
+	p[20+4] ^= 0x20
+	cli.OnPacket(p)
+	if s, _ := parsePacket(cli.Seal([]byte("x"))); s.ack != 5001 {
+		t.Fatalf("%d is acknowledged, want 5001", s.ack)
+	}
+	srv.sndSeq += 5 * farAhead // an outage
+	cli.OnPacket(srv.Seal([]byte("hello")))
+	if s, _ := parsePacket(cli.Seal([]byte("x"))); s.ack != 5001+5*farAhead+10 {
+		t.Fatalf("after an outage %d is acknowledged, want %d", s.ack, 5001+5*farAhead+10)
 	}
 }

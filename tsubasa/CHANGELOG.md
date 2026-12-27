@@ -4,13 +4,248 @@ A version is two numbers, as 300.01. The first is the generation of the wire
 formats: releases of one generation work together, and it moves, by ten, when
 both ends have to be upgraded. The second counts the builds of that
 generation that went to the release tests; the ones that passed are the
-releases, so their numbers rise with gaps. As a Go module the same release is
-`v1.300.1`. Releases before 300.01 were numbered as
-[semantic versions](https://semver.org), the last of them 1.0.0-rc.3.
+releases, so their numbers rise with gaps. (312 and 313 are of the generation of 310.)
+As a Go module the same release is `v1.300.1`. Releases before 300.01 were
+numbered as [semantic versions](https://semver.org), the last of them
+1.0.0-rc.3.
 
 What two ends of a tunnel settle in the handshake is still the **wire
 protocol version** and what each can do; `-version` on any command prints
 the release and that version both.
+
+## 313.05 — 2026-12-27
+
+One's own machines become one network, a server is replaced under what its clients have open,
+and a program becomes its newest release by itself. It is of the generation of 310 and works
+with any 310 or 312 at the other end; for what is new, upgrade both.
+
+### Added
+
+- **Machines of one owner can be a network**: servers (`-mesh DIR`) and those that run
+  yamabiko. From any of them one has what is on another, as `NAME.internal`: its ports, what
+  stands on a network behind it, its settings and its log, and the internet by its line, straight
+  or by way of a third that can read none of it (`-out`, for a server's clients). There is no
+  server in the middle; the owner signs who belongs. They go straight, also between two homes
+  where the routers allow it, or by another of them where that is quicker. Only connections cross,
+  repaired on the way: a download over 1 Gbit/s and 150 ms, one packet in twenty lost each way,
+  runs at 511 to 621 Mbit/s, and as packets at 106 to 122.
+  ([How](docs/how-it-works.md#a-network-of-ones-own-machines).)
+- **One thing can be shared with somebody else**, a port of one machine or the internet by its
+  line, by a line that is good for one machine and a day. They are told of nothing else, and what
+  they have open is over at once when it is taken back.
+- **Two that have both moved find each other** with no server between them, by BitTorrent's
+  distributed hash table, where those two alone can read what they leave each other (`[mesh]
+  find = false`: never). An iPhone can be one of the machines too, and none has run that yet.
+- **What is open stays open while a computer with yamabiko sleeps**, or is without a network, for
+  up to a day. It was cut after two minutes, and the first page took 1.3 to 5.6 s; it takes 110 ms,
+  over a round trip of 80. Both ends have to be new, and for the page the server alone.
+- **A server is upgraded, or set otherwise, under what its clients have open** (Linux): the new
+  program in the place of the old, `systemctl reload tsubasa-tun`, and downloads go on after
+  0.2 s; with a client of 312.25 or before after some 2. (From this version on.)
+- **A program becomes its newest release by itself**: `tsubasa-tun -update`, for a reload to begin
+  it, or yamabiko asks it of every machine of one's network. A release that does not begin there, or
+  in which the machine is not reached again, gives its place back within a minute. Only what the
+  author has signed is taken, and none looks for a release unasked. (From this version on.)
+- **Strangers no longer keep a server from its clients** (Linux with nftables). With 150 000 small
+  packets a second from somebody without the password a download from a server with one core had
+  2 Mbit/s of 2700, and has 1000. The server has a table of its own beside the host's rules while
+  it runs; `-firewall=false` leaves the firewall alone.
+  ([How](docs/how-it-works.md#a-server-and-its-hosts-firewall).)
+- **A port that is blocked costs a second or two**, not all the time that it is: on Linux every UDP
+  port that no program of the host has leads to the server. With its port cut off for 40 s a
+  connection waited for 49 to 58 s, and waits for 1.5 to 3. Only the server has to be new. (Not under
+  a look, with `-transport auto`, or where the provider lets in one port alone.)
+- **Games and calls that go from one player to another connect straight** behind `-gateway`: whoever
+  sends to a UDP port that a client has gone out by reaches the client. The server has to be new.
+
+### The disguise
+
+- **Change the site of the QUIC look (`-look-name`) if it is www.google.com, www.youtube.com or
+  www.facebook.com**, which 312.25's documentation named as good. Some networks stop those names:
+  nothing that the client sends arrives for three minutes then.
+  [Which will do](docs/how-it-works.md#the-quic-look).
+- **What told a client from a browser, there for anyone to read, is gone**: one key in two of the
+  hello's shares, an Encrypted Client Hello that named a key that is none, a random spin bit,
+  acknowledgements left out (found by kumuweifengchun-sudo, pull request 45); how the first packets
+  were laid out; and on Windows, macOS and FreeBSD that packets were not marked as not to be cut in
+  two. Checked against some 170 connections recorded from Chrome 158 and 159. For the key both ends
+  have to be new: `hello=browser` in a link, as `tsubasa-tun -link` writes it, says that the server is.
+- **Who probes a server by TCP finds the site there, and nothing else.** The system's own TCP answers
+  everyone, a client is known by its handshake alone, and no firewall rule is needed. **The port
+  has to be the server's alone**: where another program has it for TCP, the server says so and is
+  there over UDP. (Found in an outside audit.)
+- **Under TCP headers a connection opens as one between two Linux systems does**, segment by
+  segment, and also over a link that takes shorter packets, where the hello never left. Its packets
+  have the repairs that all others have, and one handshake in some 600 no longer goes unanswered.
+- **Over UDP no datagram under the obfuscation begins as a TLS record does** (`17 03 03`), as
+  those of every link that a server printed did: one rule found them all. Links need no change;
+  take `obfs-prefix = "tls"` (yamabiko's `prefix` under `[obfs]`) out of a configuration.
+- **While strangers keep a server busy, a client under a look that comes back is let in.**
+
+### Faster
+
+- **A session is there after one round trip instead of two**, post-quantum keys and all, on
+  whichever of four ports answers first, and no datagram that is lost is waited for. On three real
+  paths, 40 sessions each, it took 382, 121 and 122 ms in the mean and takes 69, 57 and 59, and at
+  the longest 4080, 157 and 149, and now 163, 75 and 80. Both ends have to be new.
+- **A line with a link on it that takes shorter packets is as fast as another**: a mobile network, a
+  tunnel under this one, some clouds. With one of 1450 bytes on a line of over 2000 Mbit/s downloads
+  had 4 to 1200, and have over 2000. The end that sends has to be new, and for a client's own link
+  the client alone. ([How](docs/how-it-works.md#a-link-that-takes-shorter-packets).)
+- **A call or a game no longer holds back the pages and downloads beside it**: over 200 Mbit/s and
+  60 ms a first page of 300 kB took 0.9 s and takes 0.28. The server has to be new.
+- **What is lost of UDP is back sooner, mostly for fewer bytes.** Repairs go among the packets, not
+  behind groups of sixteen. On a line of 200 Mbit/s downloads over QUIC had 62 Mbit/s with one
+  packet in ten lost and 22 with one in five, and have 154 and 161; the slowest packet in a thousand
+  of a stream of 50 Mbit/s was 40 ms late, and is 3. Both ends have to be new: `-fec-gen`,
+  `-fec-min`, `-fec-target` and `-harq` are for older ones alone.
+- **UDP on streams is as fast as UDP in packets** (yamabiko's `streams.udp`): a download over QUIC had
+  13 Mbit/s there, and has 164. Its longest datagrams, of which next to none came through, all do,
+  and a burst has room in the server's socket. Both ends have to be new.
+- **Fake-TCP is there sooner.** A handshake that loses a packet is made good by the time that TCP's
+  own took: over 40 ms with one in ten lost a session took 0.28 s on average, and takes 0.20. And a
+  client is back within a second of a server that was started again, where it took 5.4 to 6 s.
+- **UDP costs a server on Linux less**: downloads over QUIC on a line of 1 Gbit/s had 304 to 343
+  Mbit/s and have 393 to 436, for 38 % less processor time to a byte. With nftables a gateway passes
+  on 6 to 22 % more of what goes as packets, and the host's own rules see the first of a flow alone.
+- **Error correction takes less of the processor.** A repair of 16 packets took 1.39 µs on an M1 and
+  1.30 on a Neoverse N2, and takes 0.44 and 0.98; one of 256 took 8.4 and 24, and takes 7 and 16.
+  With 40 and 80 % lost both ends together take 11 and 19 % less. (By PatchouliTC, pull requests 48
+  to 53 and 57, and kumuweifengchun-sudo, 37 and 42. That a Mac's matrix unit was given too few
+  packets Aerytgophilis measured, issue 58.)
+
+### Fixed
+
+- **A client that is the machine's way out goes on when the machine changes networks** (`-routes`,
+  and yamabiko's adapter). Nothing got through any more, and two or three cores were busy, until it
+  was started again. (Tried on Linux; the other systems have the same code.)
+- **`-gateway` lets UDP out whatever firewall the server's host has**, firewalld and ufw too. Where
+  that ended by turning away all the rest pages opened, while DNS, calls and games had no answer. The
+  server's own port is let in as well, and all of it again when the host's firewall is loaded anew.
+- **A packet that comes late is not taken for lost** (found by aborkun, issue 29), and the scorecard
+  goes by the time that was measured (found by Aerytgophilis, pull request 59).
+- **A client cannot have a server keep more for it than a connection's window** (found by
+  kumuweifengchun-sudo, pull request 41).
+- **Without `CAP_NET_ADMIN` on Linux, as in a container, a client on one core downloads faster**:
+  513 Mbit/s for 309, over 166 ms. The log says where a system gives a socket little room, and
+  [how to have more](docs/setups.md#when-it-is-slow).
+- A client that is given the server's own address in the tunnel is told of in the server's log. After
+  the `-peers` file was read again, `-carry-listen` takes its own password and no client's.
+
+## 312.25 — 2026-12-25
+
+Downloads up to twice as fast, pages sooner, and a disguise that keeps to a
+browser's ways. It is of the generation of 310 and works with any 310 at the other
+end; for the speed, upgrade both.
+
+### Changed
+
+- **Downloads are up to twice as fast.** On real paths, before and now: 273 and 558
+  Mbit/s over 190 ms that lose nothing, 123 and 179 over 230 ms that lose 6 to 29 %,
+  75 and 128 over one that others keep busy in the evening. A rate no longer
+  collapses when the round trip gets longer, nor takes loss in spells for a limit;
+  several tunnels on one line share it with a short queue; and a larger
+  `-conn-window` helps on a path that loses, where it did harm.
+- **Streams go by every path of a session that adds something** (`-paths` above 1),
+  each packet by the one that has it there soonest: 170 and 303 Mbit/s with four over
+  a real path late in the evening. The paths may go to several addresses of the
+  server (`also=` in a yamabiko node's link).
+- **What is asked for beside downloads does not wait for them.** On that path the
+  slowest tenth of small requests took 715 ms, and take 378 with one path and 373
+  with four; pages of 100 kB over a path that loses in spells took 264 ms and take 179
+  (simulated). It has repairs of its own, and goes by two paths at once where they
+  lose. Sixteen downloads share a path evenly.
+- **Pages and answers go as fast as the path passes them**, from the first of a
+  session on and after any rest, and what a path loses no longer makes one a round
+  trip late. Answers of 64 kB over 200 Mbit/s and 150 ms took 213 ms and take 160; the
+  slowest of a hundred of 100 kB over 60 ms with 5 % lost took 128 and takes 80
+  (simulated).
+- **A fast connection asks less of the processors.** It goes on two, in runs of up to
+  46 datagrams, with a third less around each packet and repairs as long as what they
+  are of. Between two namespaces of one host, 20 ms: 4.1 and 5.2 Gbit/s, with 5 %
+  lost 1.7 and 3.0; on one core without wide AES instructions 926 and 1053 Mbit/s. The
+  QUIC look costs no more than wrapping nothing. Error correction waits less for
+  memory, and rebuilds what was lost in 2 to 18 % less time (by PatchouliTC, pull
+  requests 34 and 35).
+- **What the wire is dressed as is set at the client alone.** A server knows by what
+  arrives whether a client obfuscates, wears a look or neither, answers in the same,
+  and serves clients of each at once; it needs neither `-obfs` nor `-look`. The site
+  strangers find is the one the client's look asks for, unless `-look-site` names it;
+  over fake-TCP only with that. The server's answers have the sizes of that site's,
+  under TCP headers too.
+- **Under the QUIC look a session does as a browser does**, with both ends new: it
+  opens as Chrome's does, datagram for datagram, ends once nothing has been open for
+  half a minute, and comes back with what is asked for next behind its hello. A long
+  one goes on by a new connection every 10 to 20 minutes, at a rest (`-hop 0`: never).
+  With several paths the first answer took 561 ms and takes 400. Habits that told any
+  session apart are gone: sweeps of lengths, flows that spoke in step.
+- **Fake-TCP is twice as fast**, goes over IPv6 and by all of `-paths`: 482 to 582
+  Mbit/s and 967 to 1189 between two namespaces. A virtual machine whose host passes
+  so many packets a second and no more sent 470 to 584 by it, and 415 to 437 by UDP.
+  With `-transport auto` it is one more path of the session, which the traffic goes to
+  and comes back from without a stop, and a long download finds out whether that is
+  the faster, whatever UDP loses: 491 and 552 Mbit/s before and 657 and 683 over one
+  real line. The server has to be as new.
+- **UDP on streams** (yamabiko's `streams.udp = true`) has repairs of its own: over
+  three real paths that lose 14 to 21 % no datagram was lost for good. What goes as
+  packets, as a call or a game does, is on time: over 60 ms with 10, 30 and 50 % lost each
+  way the slowest of a hundred datagrams took 86, 219 and 380 ms, and take 62.
+- **A tunnel with nothing to do is left alone.** A server with one idle session of
+  four paths woke 558 times a second and wakes 5 times, and holds 21 kB for a quiet
+  connection, for 37.
+- **On Windows a packet no longer waits behind other programs' work.** With every
+  processor busy one in ten took 13 to 60 ms through a client, and takes 0.3.
+- **A server takes 64 MB of each client's uploads ahead of what it has passed on**
+  (`-conn-window`), for 32: 436 and 797 Mbit/s over 1 Gbit/s and 240 ms (simulated).
+- **`systemctl reload tsubasa-tun`** has a server read its `-peers` file again.
+- **The commands in the documents have `-multi`.** Without it two devices on one
+  server take turns, and answers to UDP go to the wrong one; so they do where two have
+  the same `tun-addr`. The server's log says so now.
+- Go 1.27.5 or later is needed to build it.
+
+### Removed
+
+- **The tunnel inside one TCP connection** (`-tcp-listen`, `-tcp-cert`, `-tcp-key`;
+  the package `streamconn`). TCP inside TCP stands still at every loss. The flags are
+  passed over, and the log says so; where UDP does not get through there is
+  `-transport auto`.
+
+### Fixed
+
+- **Connections opened many at once all go through**: of 600 opened together a server
+  closed some 70. A client may have 4096 open, for 1024.
+- **A download over IPv6 no longer stands still for its first seconds** where the line
+  at home goes over PPPoE.
+- **A server lets go of a client that leaves**, and keeps within three quarters of the
+  memory it may have, or `GOMEMLIMIT`.
+- **After a change of session a download could stay slow, and a page was late**, and a
+  stream closed early was never given back to the window. Found by aborkun, pull
+  requests 30 and 26.
+- **A stream connection could stop for good** where its window was full, or on a fast
+  path that lost much.
+- **A connection that is broken off no longer looks as if it had ended.** Through
+  yamabiko it did, to the application and to the site, and half a file, where nothing
+  says how long it is, passed for a whole one. Either sees a reset now, as without a
+  tunnel, and so does a stranger who comes to a server that stands for a site, over
+  fake-TCP. And it comes behind what was sent before: of short answers that a site resets
+  the connection behind, three in five never arrived, and of those by which it refuses an
+  upload four in five.
+- **A request under way when a server is started again fails, and can be made again.** Over
+  a path that loses, some waited for an answer that never came. And that a session was
+  lost within seconds of being made could go unnoticed for minutes.
+- **A server lets go of what a client gives up at once.** Where the path loses it kept 66
+  to 156 of 5000 connections given up within a tenth of a second, and those to their
+  sites (simulated).
+- **A path that loses much is no longer taken for dead while little goes by it.** Of
+  four that lost 30 % each way one was left alone for some seconds about once in ten
+  minutes (simulated).
+- **Stopped as a service, the programs take away all that they have set.** What
+  earlier releases have left is found by `iptables -S | grep tsubasa`.
+- **The systemd units**: a server may listen below port 1024 (reported by cc6pzupa,
+  issue 36), and one on a host with several addresses answers from the one it was
+  asked at. Take the new unit files: installing the programs leaves the old ones.
+- **A service that restarts behind `tsubasa-server` is heard again**, and a stranger's
+  upload to a server that stands for a site gets through over fake-TCP.
 
 ## 310.34 — 2026-12-23
 
@@ -87,17 +322,6 @@ other.
   which program at which end gives streams, how to find out which one runs,
   and what else it may be. The quick start of the README begins with yamabiko
   and the server for it, and says of the other ways that they have no streams.
-
-- **The GFNI kernel for processors without AVX-512 (Intel from the 12th
-  generation Core) and the NEON kernels do the bytes past the last whole block
-  themselves**, as AVX2's does since 310.29, and GFNI's does 64 a turn: one
-  packet of 1302 bytes added to a repair takes 11.4 ns with GFNI, from 17.7
-  (one core of the same processor, AVX-512 set aside). NEON's was checked
-  under emulation and not timed.
-- **Random bytes for `-obfs` are drawn for sixty packets at once**, not for
-  each: 60 ns of a packet's time on any processor.
-- **Fake TCP's checksums are added eight bytes at a time**, not two: 37 ns for
-  1300 bytes, from 196.
 
 ## 310.29 — 2026-12-22
 

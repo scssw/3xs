@@ -78,7 +78,7 @@ func TestGenTsubasaDualStackAndPureTCPLinks(t *testing.T) {
 		t.Fatalf("expected 1 primary UDP link (no auto -TCP node), got %d: %v", len(links), links)
 	}
 	u0, _ := url.Parse(links[0])
-	if u0.Query().Get("look") != "quic" || u0.Query().Get("sni") != "www.nintendo.co.jp" || u0.Query().Get("transport") != "" {
+	if u0.Query().Get("look") != "quic" || u0.Query().Get("hello") != "browser" || u0.Query().Get("sni") != "www.nintendo.co.jp" || u0.Query().Get("transport") != "" {
 		t.Fatalf("unexpected primary UDP link: %s", links[0])
 	}
 
@@ -100,10 +100,10 @@ func TestGenTsubasaDualStackAndPureTCPLinks(t *testing.T) {
 	}
 	tcpLinks := subSvc.genTsubasaLinks(tcpInbound, "u1")
 	if len(tcpLinks) != 1 {
-		t.Fatalf("expected 1 pure TCP link, got %d: %v", len(tcpLinks), tcpLinks)
+		t.Fatalf("expected 1 legacy tcp->faketcp-auto link, got %d: %v", len(tcpLinks), tcpLinks)
 	}
 	ut, _ := url.Parse(tcpLinks[0])
-	if ut.Query().Get("transport") != "tcp" || ut.Query().Get("look") != "tls" {
-		t.Fatalf("unexpected pure TCP link: %s", tcpLinks[0])
+	if ut.Query().Get("transport") != "faketcp-auto" || ut.Query().Get("look") != "quic" || ut.Query().Get("hello") != "browser" {
+		t.Fatalf("unexpected legacy tcp->faketcp-auto link: %s", tcpLinks[0])
 	}
 }

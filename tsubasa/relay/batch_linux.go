@@ -20,16 +20,11 @@ import (
 // was most of what a stream cost the server. Runs of full-size datagrams of
 // one size to one address go further, as one message the kernel cuts up (UDP
 // generic segmentation offload, Linux 4.18): one trip down the stack for
-// several instead of one each.
+// several instead of one each. Short datagrams go alone.
 //
-// A run stays one packet to a queueing discipline -- netem, or a local fq
-// under pressure -- which drops it whole, and it leaves back to back, where a
-// burst of loss takes it whole. Runs of up to 64 made a path losing a fifth
-// of its packets lose them in runs, and the repairs, sized for packets lost
-// one by one, and the copies of data lost twice, sent right after their
-// originals, were lost with them: 26 Mbit/s fell to 16. So runs are short (8,
-// as quic-go keeps its own near 10), and only full-size datagrams -- data --
-// go in them: repairs, acknowledgements and short packets each go alone.
+// A run is one packet to a queueing discipline, and netem, which stands for a bad
+// path in tests, loses it whole. On a real path what is lost is lost behind the
+// card, datagram by datagram, wherever a run begins or ends.
 type batchWriter struct {
 	v4    *ipv4.PacketConn
 	v6    *ipv6.PacketConn
@@ -38,28 +33,37 @@ type batchWriter struct {
 	noGSO bool   // the socket refused segmentation: plain messages from now on
 	// refused is why, until the caller has logged it (takeRefusal).
 	refused error
+	long    int // takeLong
 
 	// A server on several ports (PortSet): a writer for each socket, and a
 	// datagram goes by the one its flow came to.
 	set *PortSet
 	per []*batchWriter
+
+	fake *faketcpServerConn // a wire under TCP headers, which has a way of its own for runs
 }
 
 const (
-	gsoMaxSegments = 8     // the kernel takes 64 (UDP_MAX_SEGMENTS)
+	gsoMaxSegments = 64    // what every kernel takes (UDP_MAX_SEGMENTS)
 	gsoMaxBytes    = 65000 // a message's payload, under the 64 kB a datagram may be
 	gsoMinSize     = 1000  // smaller datagrams go alone
 )
 
-// newBatchWriter returns a writer for a plain UDP socket, or nil for any
-// other wire (fake-TCP), which then sends one datagram at a time.
+// newBatchWriter returns a writer for a UDP socket or a fake-TCP wire, or nil for
+// any other, which then sends one datagram at a time.
 func newBatchWriter(w packetWire) *batchWriter {
-	if set, ok := w.(*PortSet); ok {
-		b := &batchWriter{set: set}
-		for _, c := range set.socks {
+	switch w := w.(type) {
+	case *PortSet:
+		b := &batchWriter{set: w}
+		for _, c := range w.socks {
+			b.per = append(b.per, newBatchWriter(c))
+		}
+		for _, c := range w.fakes {
 			b.per = append(b.per, newBatchWriter(c))
 		}
 		return b
+	case *faketcpServerConn:
+		return &batchWriter{fake: w}
 	}
 	c, ok := w.(*net.UDPConn)
 	if !ok {
@@ -72,30 +76,37 @@ func newBatchWriter(w packetWire) *batchWriter {
 	return &batchWriter{v6: ipv6.NewPacketConn(c)}
 }
 
-// write sends bufs[i] to addrs[i], all of them unless the socket fails;
-// segmented runs only if segment says they may go.
-func (b *batchWriter) write(bufs [][]byte, addrs []*net.UDPAddr, segment bool) error {
-	if b.set != nil && b.set.known.Load() == 0 {
-		b = b.per[0] // every flow is answered from the first socket
+// write sends bufs[i] to addrs[i], all of them unless the socket fails; what is
+// under TCP headers as a stack would if joined says that the peers read that
+// (crypto.Cap312).
+func (b *batchWriter) write(bufs [][]byte, addrs []*net.UDPAddr, joined bool) error {
+	if b.set != nil && b.set.known.Load() == 0 { // every flow is answered from the first socket
+		defer b.hear(b.per[0], 0)
+		return b.per[0].write(bufs, addrs, joined)
 	}
-	if b.set != nil {
+	if b.set != nil || b.fake != nil {
 		for i := 0; i < len(bufs); {
 			j := i + 1
 			for j < len(bufs) && sameAddr(addrs[j], addrs[i]) {
 				j++
 			}
+			if b.fake != nil {
+				if err := b.fake.l.WriteRun(bufs[i:j], toAddrPort(addrs[i]), joined); err != nil {
+					return err
+				}
+				i = j
+				continue
+			}
 			w := b.per[b.set.sockFor(addrs[i])]
-			if err := w.write(bufs[i:j], addrs[i:j], segment); err != nil {
+			if err := w.write(bufs[i:j], addrs[i:j], joined); err != nil {
 				return err
 			}
-			if w.refused != nil {
-				b.refused, w.refused = w.refused, nil
-			}
+			b.hear(w, i)
 			i = j
 		}
 		return nil
 	}
-	if !segment || b.noGSO {
+	if b.noGSO {
 		return b.send(bufs, addrs, false)
 	}
 	err := b.send(bufs, addrs, true)
@@ -103,12 +114,50 @@ func (b *batchWriter) write(bufs [][]byte, addrs []*net.UDPAddr, segment bool) e
 		// Sent again whole: what went before the failure arrives twice,
 		// which a receiver drops, once.
 		err2 := b.send(bufs, addrs, false)
-		if err2 == nil {
+		if err2 != nil {
+			return err2
+		}
+		if b.long = longerThanWay(bufs, addrs); b.long == 0 {
 			b.noGSO, b.refused = true, err // the plain messages went: it was the segmentation
 		}
-		return err2
+		return nil
 	}
 	return err
+}
+
+// longerThanWay counts up to the first datagram that is longer than what passes on the way to where it goes, for all that the
+// system knows: it does not segment such ones, and cuts each in two. 0 is none.
+func longerThanWay(bufs [][]byte, addrs []*net.UDPAddr) int {
+	for i, b := range bufs {
+		if i > 0 && len(b) <= len(bufs[i-1]) && sameAddr(addrs[i], addrs[i-1]) {
+			continue
+		}
+		room := mtuTo(addrs[i]) - udpHeaders
+		if overIPv6(placeAt(addrs[i])) {
+			room -= ipv6More
+		}
+		if room > 0 && len(b) > room {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// hear takes over what the writer of one socket says of the datagrams that it was given, from the i-th on.
+func (b *batchWriter) hear(w *batchWriter, i int) {
+	if w.refused != nil {
+		b.refused, w.refused = w.refused, nil
+	}
+	if n := w.takeLong(); n > 0 {
+		b.long = i + n
+	}
+}
+
+// takeLong returns, once, which of the datagrams written last was too long for its way, counted from 1; 0 is none.
+func (b *batchWriter) takeLong() int {
+	n := b.long
+	b.long = 0
+	return n
 }
 
 // takeRefusal returns, once, why segmentation was given up.
@@ -146,8 +195,9 @@ func (b *batchWriter) send(bufs [][]byte, addrs []*net.UDPAddr, gso bool) error 
 		b.msgs = append(b.msgs, m)
 		i = j
 	}
-	ms := b.msgs
-	for len(ms) > 0 {
+	defer clear(b.msgs)
+	var long error
+	for ms := b.msgs; len(ms) > 0; {
 		var n int
 		var err error
 		if b.v4 != nil {
@@ -155,14 +205,14 @@ func (b *batchWriter) send(bufs [][]byte, addrs []*net.UDPAddr, gso bool) error 
 		} else {
 			n, err = b.v6.WriteBatch(ms, 0)
 		}
-		if err != nil {
-			clear(b.msgs)
+		if !gso && errors.Is(err, errTooLong) { // for this machine's own link: those behind it may not be
+			long, n = err, 1
+		} else if err != nil {
 			return err
 		}
 		ms = ms[n:]
 	}
-	clear(b.msgs)
-	return nil
+	return long
 }
 
 // putSegmentSize writes a UDP_SEGMENT control message for segments of size

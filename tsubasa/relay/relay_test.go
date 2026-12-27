@@ -127,11 +127,15 @@ type sizeTap struct {
 	mu     sync.Mutex
 	client *net.UDPAddr
 	sizes  []int
+	tls    int // how many began as a TLS record
 }
 
-func (tp *sizeTap) record(n int) {
+func (tp *sizeTap) record(d []byte) {
 	tp.mu.Lock()
-	tp.sizes = append(tp.sizes, n)
+	tp.sizes = append(tp.sizes, len(d))
+	if bytes.HasPrefix(d, []byte{0x17, 3, 3}) {
+		tp.tls++
+	}
 	tp.mu.Unlock()
 }
 
@@ -154,7 +158,7 @@ func (tp *sizeTap) run(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		tp.record(n)
+		tp.record(buf[:n])
 		if from.String() == tp.server.String() { // reply: server -> client
 			tp.mu.Lock()
 			cl := tp.client
@@ -438,9 +442,10 @@ func TestWireSizesDodgeWindow(t *testing.T) {
 // TestObfsEchoDodgesWindow runs the relay with the outer obfuscation layer on,
 // through a size tap, and confirms (a) data still echoes and (b) the on-wire
 // (obfuscated) datagrams still dodge the window -- i.e. the obfs nonce is
-// correctly reserved from the size budget.
+// correctly reserved from the size budget; and that no datagram begins as a TLS
+// record does, over UDP, unless it was asked for.
 func TestObfsEchoDodgesWindow(t *testing.T) {
-	for _, prefix := range []string{"none", "tls"} {
+	for _, prefix := range []string{"", "none", "tls"} {
 		t.Run(prefix, func(t *testing.T) { testObfsEcho(t, prefix) })
 	}
 }
@@ -507,6 +512,9 @@ func testObfsEcho(t *testing.T, prefix string) {
 			t.Fatalf("obfuscated datagram of %d B exceeds MaxWire %d", s, cfg.MaxWire)
 		}
 	}
+	if want := map[string]int{"tls": len(tap.sizes)}[prefix]; tap.tls != want {
+		t.Fatalf("%d of %d datagrams begin as a TLS record, want %d", tap.tls, len(tap.sizes), want)
+	}
 	t.Logf("obfs on: %d wire datagrams, all outside [%d,%d] and <= %d",
 		len(tap.sizes), cfg.Win.Lo, cfg.Win.Hi, cfg.MaxWire)
 }
@@ -563,9 +571,27 @@ func (tp *blackholeTap) run(ctx context.Context) {
 	}
 }
 
+// keepSending has an application send payloads of these lengths by turns to the client at
+// local, whatever comes back of them, until ctx is done.
+func keepSending(ctx context.Context, t *testing.T, local *net.UDPConn, lengths ...int) {
+	t.Helper()
+	app, err := net.DialUDP("udp", nil, local.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		defer app.Close()
+		for i := 0; ctx.Err() == nil; i++ {
+			_, _ = app.Write(make([]byte, lengths[i%len(lengths)]))
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+}
+
 // TestSelfCalibrationDiscoversWindow is the headline test: a black-hole middlebox
 // drops a window the client is NOT told about; the client must discover it by
-// probing and then shape both directions so dropped-size traffic flows again.
+// what does not arrive of its traffic, probe for its edges, and then shape both
+// directions so dropped-size traffic flows again.
 func TestSelfCalibrationDiscoversWindow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -596,6 +622,8 @@ func TestSelfCalibrationDiscoversWindow(t *testing.T) {
 	if err := cli.Start(ctx); err != nil {
 		t.Fatalf("client start: %v", err)
 	}
+	busy, idle := context.WithCancel(ctx)
+	keepSending(busy, t, localConn, 40, 480)
 
 	// Wait for calibration to discover the window.
 	var win sizing.Window
@@ -608,6 +636,7 @@ func TestSelfCalibrationDiscoversWindow(t *testing.T) {
 	if win.Lo != dropLo || win.Hi != dropHi {
 		t.Fatalf("auto-discovered wire window [%d,%d], want [%d,%d]", win.Lo, win.Hi, dropLo, dropHi)
 	}
+	idle()
 
 	// A 500 B payload (natural wire 531, inside the hidden window) must now survive,
 	// because both directions are shaped past it.
@@ -667,6 +696,7 @@ func TestPMTUDiscovery(t *testing.T) {
 	if err := cli.Start(ctx); err != nil {
 		t.Fatalf("client start: %v", err)
 	}
+	keepSending(ctx, t, localConn, 40, 480, 1200)
 
 	var st Stats
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
@@ -911,8 +941,8 @@ func TestASendingClientStaysWithItsServerStartedAgain(t *testing.T) {
 	cli.mu.Lock()
 	after, idx := cli.link, cli.serverIdx
 	cli.mu.Unlock()
-	if !strings.Contains(said.String(), "silent") || after == before {
-		t.Fatalf("the server knows the session no more, and the client did not find it silent and make another:\n%s", said)
+	if !strings.Contains(said.String(), "has ended the session") || after == before {
+		t.Fatalf("the server knows the session no more, and the client did not hear of it and make another:\n%s", said)
 	}
 	if echoes.Load() == n || idx != 0 {
 		t.Fatalf("after the server was started again: echoes going on %v, server %d (want 0)\n%s", echoes.Load() > n, idx, said)
@@ -953,7 +983,7 @@ func TestASilentSessionIsAskedAgainWhenTheWayCarries(t *testing.T) {
 		}
 	}
 	mute.Store(false)
-	if !cli.answeredAgain(l, tun) {
+	if !cli.answeredAgain(l, tun, time.Time{}) {
 		t.Fatalf("the way carries again, and the silent session did not answer within %v", l.AnswerTime())
 	}
 }
@@ -1218,7 +1248,7 @@ func (noopPacketIO) Close() error                { return nil }
 
 func TestPacketClientOwnsConfiguredObfuscator(t *testing.T) {
 	c := NewPacketClient(noopPacketIO{}, []*net.UDPAddr{{IP: net.IPv4(127, 0, 0, 1), Port: 1}}, Config{
-		PSK: crypto.DerivePSK("packet client obfuscator test"), Obfs: true,
+		PSK: crypto.DerivePSK("packet client obfuscator test"), Obfs: true, Autotune: time.Minute,
 	}, 0)
 	if c.obf == nil {
 		t.Fatal("NewPacketClient did not retain an obfuscator for live autotuning")
@@ -1255,9 +1285,9 @@ func TestWhatTheTunerTries(t *testing.T) {
 		t.Fatalf("no obfuscation, and %v to try", modes)
 	}
 	for prefix, want := range map[string][]obfs.Mode{
-		"none": {obfs.ModePlain, obfs.ModeTLS}, "tls": {obfs.ModeTLS, obfs.ModePlain},
+		"": {obfs.ModePlain, obfs.ModeTLS}, "none": {obfs.ModePlain, obfs.ModeTLS}, "tls": {obfs.ModeTLS, obfs.ModePlain},
 	} {
-		cfg := Config{PSK: psk, Obfs: true, ObfsPrefix: prefix}
+		cfg := Config{PSK: psk, Obfs: true, ObfsPrefix: prefix, Autotune: time.Minute}
 		c := &Client{cfg: cfg, obf: cfg.newObf()}
 		if got := c.tuneModes(); !slices.Equal(got, want) {
 			t.Errorf("set to %s: %v, want %v", prefix, got, want)

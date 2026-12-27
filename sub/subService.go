@@ -1298,7 +1298,7 @@ func (s *SubService) genTsubasaLinks(inbound *model.Inbound, email string) []str
 	}
 
 	dest := s.resolveAddress(inbound)
-	buildOne := func(forceTCP bool, extraRemark string) string {
+	buildOne := func(extraRemark string) string {
 		q := url.Values{}
 		if ip := strings.TrimSpace(client.TunnelIP); ip != "" {
 			q.Set("ip", ip)
@@ -1311,20 +1311,24 @@ func (s *SubService) genTsubasaLinks(inbound *model.Inbound, email string) []str
 		if transport == "" {
 			transport = "udp"
 		}
-		if forceTCP || transport == "tcp" {
-			q.Set("transport", "tcp")
-			q.Set("look", "tls")
+		// Tsubasa 312.25+ retired real TCP tunnel in favor of faketcp-auto (UDP + Fake-TCP).
+		linkTransport := transport
+		if linkTransport == "auto" || linkTransport == "tcp" {
+			linkTransport = "faketcp-auto"
+		}
+		if look != "" {
+			linkLook := look
+			if linkTransport == "faketcp" {
+				linkLook = "tls"
+			}
+			q.Set("look", linkLook)
+			q.Set("hello", "browser")
 			q.Set("sni", lookHost())
-		} else {
-			if look != "" {
-				q.Set("look", look)
-				q.Set("sni", lookHost())
-			} else if boolSetting("obfs", true) {
-				q.Set("obfs", "1")
-			}
-			if transport != "udp" {
-				q.Set("transport", transport)
-			}
+		} else if boolSetting("obfs", true) {
+			q.Set("obfs", "1")
+		}
+		if linkTransport != "udp" {
+			q.Set("transport", linkTransport)
 		}
 		if boolSetting("streams", true) {
 			q.Set("streams", "1")
@@ -1339,14 +1343,7 @@ func (s *SubService) genTsubasaLinks(inbound *model.Inbound, email string) []str
 		return u.String()
 	}
 
-	transport := strSetting("transport")
-	if transport == "" {
-		transport = "udp"
-	}
-	if transport == "tcp" {
-		return []string{buildOne(true, "")}
-	}
-	return []string{buildOne(false, "")}
+	return []string{buildOne("")}
 }
 
 func (s *SubService) genTsubasaLink(inbound *model.Inbound, email string) string {

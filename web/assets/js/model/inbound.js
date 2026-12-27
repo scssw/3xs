@@ -2171,19 +2171,18 @@ class Inbound extends XrayCommonClass {
         if (s.fec !== false) params.set('fec', '1');
         const ls = s.lookSite || 'www.cloudflare.com:443';
         const sniHost = ls.split(':')[0];
-        if (s.transport === 'tcp') {
-            params.set('transport', 'tcp');
-            params.set('look', 'tls');
-            params.set('sni', sniHost);
-        } else {
-            if (s.look) {
-                params.set('look', s.look);
-                params.set('sni', sniHost);
-            } else if (s.obfs !== false) {
-                params.set('obfs', '1');
-            }
-            if (s.transport && s.transport !== 'udp') params.set('transport', s.transport);
+        let linkTransport = s.transport || 'udp';
+        if (linkTransport === 'auto' || linkTransport === 'tcp') {
+            linkTransport = 'faketcp-auto';
         }
+        if (s.look) {
+            params.set('look', linkTransport === 'faketcp' ? 'tls' : s.look);
+            params.set('hello', 'browser');
+            params.set('sni', sniHost);
+        } else if (s.obfs !== false) {
+            params.set('obfs', '1');
+        }
+        if (linkTransport && linkTransport !== 'udp') params.set('transport', linkTransport);
         if (s.streams !== false) params.set('streams', '1');
         const query = Array.from(params.entries())
             .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)

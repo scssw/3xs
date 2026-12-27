@@ -61,8 +61,11 @@ func TestNormalizeAndBuildTsubasaTOMLs(t *testing.T) {
 	if strings.Contains(peersToml, "pw-expired-2") || strings.Contains(peersToml, "pw-disabled-3") || strings.Contains(peersToml, "pw-quota-4") {
 		t.Fatalf("inactive client leaked into peers.toml:\n%s", peersToml)
 	}
-	if !strings.Contains(exitToml, `listen = ":15300"`) || !strings.Contains(exitToml, `tun = "tsub3"`) || !strings.Contains(exitToml, `tcp-listen = ":15300"`) {
+	if !strings.Contains(exitToml, `listen = ":15300"`) || !strings.Contains(exitToml, `tun = "tsub3"`) || !strings.Contains(exitToml, `transport = "udp"`) {
 		t.Fatalf("unexpected exit.toml:\n%s", exitToml)
+	}
+	if strings.Contains(exitToml, "tcp-listen") {
+		t.Fatalf("retired tcp-listen must not be emitted in 313.05 exit.toml:\n%s", exitToml)
 	}
 
 	// Inbound expiry should yield 0 active clients
@@ -135,11 +138,11 @@ func TestBuildTsubasaQuicLookWithTCPFallback(t *testing.T) {
 	if err != nil || active != 1 {
 		t.Fatalf("buildTsubasaTOMLs failed: active=%d err=%v", active, err)
 	}
-	if !strings.Contains(exitToml, `look = "quic"`) || !strings.Contains(exitToml, `obfs = false`) || !strings.Contains(exitToml, `tcp-listen = ":15220"`) || !strings.Contains(exitToml, `map-peer-ips = true`) || !strings.Contains(exitToml, `conn-window = "16M"`) {
-		t.Fatalf("expected quic look + tcp-listen + map-peer-ips + conn-window in exit.toml:\n%s", exitToml)
+	if !strings.Contains(exitToml, `look = "quic"`) || !strings.Contains(exitToml, `obfs = false`) || !strings.Contains(exitToml, `transport = "udp"`) || !strings.Contains(exitToml, `map-peer-ips = true`) || !strings.Contains(exitToml, `conn-window = "16M"`) {
+		t.Fatalf("expected quic look + udp transport + map-peer-ips + conn-window in exit.toml:\n%s", exitToml)
 	}
-	if strings.Contains(exitToml, "tcp-cert") || strings.Contains(exitToml, "tcp-key") {
-		t.Fatalf("tcp-cert/tcp-key must be omitted when look is enabled:\n%s", exitToml)
+	if strings.Contains(exitToml, "tcp-listen") || strings.Contains(exitToml, "tcp-cert") || strings.Contains(exitToml, "tcp-key") {
+		t.Fatalf("retired tcp-listen/tcp-cert/tcp-key must be omitted in 313.05:\n%s", exitToml)
 	}
 }
 

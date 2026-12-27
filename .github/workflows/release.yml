@@ -93,7 +93,7 @@ jobs:
           mkdir -p ../tsubasa-dist
           for bin in tsubasa-tun tsubasa-server tsubasa-client tsubasa-middle; do
             CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.platform }} \
-              go build -trimpath -ldflags "-s -w -X github.com/AFK-in-RL/tsubasa/version.Version=310.34" -o "../tsubasa-dist/${bin}" "./cmd/${bin}"
+              go build -trimpath -ldflags "-s -w -X github.com/AFK-in-RL/tsubasa/version.Version=313.05" -o "../tsubasa-dist/${bin}" "./cmd/${bin}"
           done
           cd ..
           tar -zcvf tsubasa-linux-${{ matrix.platform }}.tar.gz -C tsubasa-dist .

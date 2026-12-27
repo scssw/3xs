@@ -471,7 +471,7 @@ func buildTsubasaFromLocalSource(targetDir, ext string) error {
 	outBin := filepath.Join(targetDir, "tsubasa-tun"+ext)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-ldflags", "-s -w -X github.com/AFK-in-RL/tsubasa/version.Version=310.34", "-o", outBin, "./cmd/tsubasa-tun")
+	cmd := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-ldflags", "-s -w -X github.com/AFK-in-RL/tsubasa/version.Version=313.05", "-o", outBin, "./cmd/tsubasa-tun")
 	cmd.Dir = srcDir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -870,13 +870,10 @@ func buildTsubasaTOMLs(inbound *model.Inbound, peersPath string) (exitToml strin
 	if serverTransport == "" {
 		serverTransport = "udp"
 	}
-	// "tcp" UI mode runs dual-stack UDP + TCP Chrome TLS on the server while emitting direct TCP Chrome TLS client links.
-	pureTCPMode := serverTransport == "tcp"
-	if pureTCPMode {
-		serverTransport = "udp"
-		if look == "" {
-			look = "quic"
-		}
+	// Tsubasa 312.25+ retired the single-TCP-connection channel (-tcp-listen/-tcp-cert/-tcp-key)
+	// in favor of -transport auto (UDP + Fake-TCP on the same port). Map legacy "tcp" inbounds to "auto".
+	if serverTransport == "tcp" {
+		serverTransport = "auto"
 	}
 	if look != "" {
 		// Tsubasa forbids combining look and obfs.
@@ -894,8 +891,11 @@ func buildTsubasaTOMLs(inbound *model.Inbound, peersPath string) (exitToml strin
 	eb.WriteString(fmt.Sprintf("streams = %t\n", streams))
 	eb.WriteString(fmt.Sprintf("fec = %t\n", fec))
 	eb.WriteString(fmt.Sprintf("obfs = %t\n", obfs))
-	if obfs && strings.TrimSpace(cfg.ObfsPrefix) != "" {
-		eb.WriteString(fmt.Sprintf("obfs-prefix = %s\n", strconv.Quote(cfg.ObfsPrefix)))
+	if obfs {
+		prefix := strings.TrimSpace(cfg.ObfsPrefix)
+		if prefix != "" && !(serverTransport == "udp" && strings.EqualFold(prefix, "tls")) {
+			eb.WriteString(fmt.Sprintf("obfs-prefix = %s\n", strconv.Quote(prefix)))
+		}
 	}
 	if look != "" {
 		eb.WriteString(fmt.Sprintf("look = %s\n", strconv.Quote(look)))
@@ -917,26 +917,6 @@ func buildTsubasaTOMLs(inbound *model.Inbound, peersPath string) (exitToml strin
 	}
 	if cw != "" {
 		eb.WriteString(fmt.Sprintf("conn-window = %s\n", strconv.Quote(cw)))
-	}
-	// Real TCP/TLS dual-listen fallback is supported only with serverTransport = "udp".
-	if serverTransport == "udp" {
-		tl := strings.TrimSpace(cfg.TCPListen)
-		if tl == "" && (pureTCPMode || boolDefault(cfg.TCPFallback, true)) {
-			tl = fmt.Sprintf("%s:%d", listenHost, inbound.Port)
-		}
-		if tl != "" {
-			eb.WriteString(fmt.Sprintf("tcp-listen = %s\n", strconv.Quote(tl)))
-			// Under a look (e.g. "quic"), the TCP listener automatically performs a Chrome TLS mimic handshake
-			// and forbids -tcp-cert/-tcp-key. Only attach PEM certs when look is empty.
-			if look == "" {
-				certPath := strings.TrimSpace(cfg.TCPCert)
-				keyPath := strings.TrimSpace(cfg.TCPKey)
-				if certPath != "" && keyPath != "" {
-					eb.WriteString(fmt.Sprintf("tcp-cert = %s\n", strconv.Quote(certPath)))
-					eb.WriteString(fmt.Sprintf("tcp-key = %s\n", strconv.Quote(keyPath)))
-				}
-			}
-		}
 	}
 	eb.WriteString(fmt.Sprintf("idle = %s\n", strconv.Quote(cfg.Idle)))
 	eb.WriteString("multi = true\n")
