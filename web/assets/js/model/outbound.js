@@ -840,21 +840,59 @@ class Outbound extends CommonClass {
         };
     }
 
+    static safeDecodeURIComponent(str) {
+        try {
+            return decodeURIComponent(str);
+        } catch (e) {
+            return str;
+        }
+    }
+
+    static tryBase64Decode(str) {
+        if (!str) return null;
+        const normalized = str.replace(/-/g, '+').replace(/_/g, '/');
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(normalized) || normalized.length % 4 === 1) {
+            return null;
+        }
+        const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+        try {
+            const binary = atob(padded);
+            const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+            return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        } catch (e) {
+            return null;
+        }
+    }
+
     static fromLink(link) {
-        data = link.split('://');
-        if (data.length != 2) return null;
-        switch (data[0].toLowerCase()) {
-            case Protocols.VMess:
-                return this.fromVmessLink(JSON.parse(Base64.decode(data[1])));
-            case Protocols.VLESS:
-            case Protocols.Trojan:
-            case 'ss':
-                return this.fromParamLink(link);
-            case 'hysteria2':
-            case Protocols.Hysteria:
-                return this.fromHysteriaLink(link);
-            default:
-                return null;
+        if (typeof link !== 'string') return null;
+        link = link.trim();
+        const schemeIdx = link.indexOf('://');
+        if (schemeIdx <= 0) return null;
+        const scheme = link.slice(0, schemeIdx).toLowerCase();
+        const rest = link.slice(schemeIdx + 3);
+        try {
+            switch (scheme) {
+                case Protocols.VMess:
+                    return this.fromVmessLink(JSON.parse(Base64.decode(rest)));
+                case Protocols.VLESS:
+                case Protocols.Trojan:
+                case 'ss':
+                    return this.fromParamLink(link);
+                case 'hysteria2':
+                case Protocols.Hysteria:
+                    return this.fromHysteriaLink(link);
+                case Protocols.Socks:
+                case 'socks5':
+                case 'socks5h':
+                    return this.fromProxyLink(link, Protocols.Socks);
+                case Protocols.HTTP:
+                    return this.fromProxyLink(link, Protocols.HTTP);
+                default:
+                    return null;
+            }
+        } catch (e) {
+            return null;
         }
     }
 
@@ -1028,6 +1066,125 @@ class Outbound extends CommonClass {
         let remark = hash ? decodeURIComponent(hash.substring(1)) : `out-hysteria-${port}`;
 
         return new Outbound(remark, Protocols.Hysteria, settings, stream);
+    }
+
+    static fromProxyLink(link, protocol) {
+        const schemeIdx = link.indexOf('://');
+        if (schemeIdx <= 0) return null;
+        let body = link.slice(schemeIdx + 3);
+
+        // Extract #remark fragment
+        let hash = '';
+        const hashIdx = body.indexOf('#');
+        if (hashIdx !== -1) {
+            hash = body.slice(hashIdx + 1);
+            body = body.slice(0, hashIdx);
+        }
+
+        // Extract ?query after authority (avoid splitting unencoded '?' inside password before '@')
+        let query = '';
+        const lastAtBeforeQuery = body.lastIndexOf('@');
+        const queryIdx = body.indexOf('?', lastAtBeforeQuery + 1);
+        if (queryIdx !== -1) {
+            query = body.slice(queryIdx + 1);
+            body = body.slice(0, queryIdx);
+        }
+
+        // Support full-Base64 body format (e.g., Shadowrocket: socks://BASE64(user:pass@host:port))
+        if (!body.includes(':') && !body.includes('@')) {
+            const decodedBody = this.tryBase64Decode(body);
+            if (decodedBody && decodedBody.includes(':')) {
+                body = decodedBody;
+            }
+        }
+
+        let userInfo = '';
+        let hostPort = body;
+        const atIdx = body.lastIndexOf('@');
+        if (atIdx !== -1) {
+            userInfo = body.slice(0, atIdx);
+            hostPort = body.slice(atIdx + 1);
+        }
+
+        // Strip trailing path from hostPort (e.g., host:port/)
+        const slashIdx = hostPort.indexOf('/');
+        if (slashIdx !== -1) {
+            hostPort = hostPort.slice(0, slashIdx);
+        }
+
+        let address = '';
+        let portStr = '';
+        let user = '';
+        let pass = '';
+
+        if (hostPort.startsWith('[')) {
+            // IPv6: [addr]:port
+            const closeBracket = hostPort.indexOf(']');
+            if (closeBracket === -1 || hostPort[closeBracket + 1] !== ':') return null;
+            address = hostPort.slice(1, closeBracket);
+            portStr = hostPort.slice(closeBracket + 2);
+        } else if (atIdx === -1 && hostPort.split(':').length >= 4) {
+            // Support provider format: socks5://host:port:user:pass
+            const parts = hostPort.split(':');
+            if ((parts[0].includes('.') || parts[0].toLowerCase() === 'localhost') && /^\d+$/.test(parts[1])) {
+                address = parts[0];
+                portStr = parts[1];
+                user = this.safeDecodeURIComponent(parts[2]);
+                pass = this.safeDecodeURIComponent(parts.slice(3).join(':'));
+            } else {
+                return null;
+            }
+        } else {
+            const colonIdx = hostPort.lastIndexOf(':');
+            if (colonIdx === -1) return null;
+            address = hostPort.slice(0, colonIdx);
+            portStr = hostPort.slice(colonIdx + 1);
+            if (address.includes(':')) return null;
+        }
+
+        if (!address || !/^[^\s/\\]+$/.test(address) || !/^\d+$/.test(portStr)) return null;
+        const port = parseInt(portStr, 10);
+        if (port < 1 || port > 65535) return null;
+
+        if (userInfo) {
+            const sepIdx = userInfo.indexOf(':');
+            if (sepIdx !== -1) {
+                user = this.safeDecodeURIComponent(userInfo.slice(0, sepIdx));
+                pass = this.safeDecodeURIComponent(userInfo.slice(sepIdx + 1));
+            } else {
+                const decodedUri = this.safeDecodeURIComponent(userInfo);
+                const decodedSepIdx = decodedUri.indexOf(':');
+                if (decodedSepIdx !== -1) {
+                    user = decodedUri.slice(0, decodedSepIdx);
+                    pass = decodedUri.slice(decodedSepIdx + 1);
+                } else {
+                    // Support v2rayN format: socks://BASE64(user:pass)@host:port (including Og== for empty auth)
+                    const decodedB64 = this.tryBase64Decode(decodedUri);
+                    if (decodedB64 !== null && !/[\x00-\x1f\x7f\uFFFD]/.test(decodedB64) && decodedB64.includes(':')) {
+                        const b64Sep = decodedB64.indexOf(':');
+                        user = decodedB64.slice(0, b64Sep);
+                        pass = decodedB64.slice(b64Sep + 1);
+                    } else {
+                        user = decodedUri;
+                    }
+                }
+            }
+        }
+
+        let remark = hash ? this.safeDecodeURIComponent(hash).trim() : '';
+        if (!remark && query) {
+            const params = new URLSearchParams(query);
+            remark = (params.get('remarks') || params.get('remark') || '').trim();
+        }
+        if (!remark) {
+            remark = `out-${protocol}-${port}`;
+        }
+
+        const settings = protocol === Protocols.HTTP
+            ? new Outbound.HttpSettings(address, port, user, pass)
+            : new Outbound.SocksSettings(address, port, user, pass);
+
+        return new Outbound(remark, protocol, settings);
     }
 }
 
@@ -1360,7 +1517,7 @@ Outbound.ShadowsocksSettings = class extends CommonClass {
 };
 
 Outbound.SocksSettings = class extends CommonClass {
-    constructor(address, port, user, pass) {
+    constructor(address, port, user = '', pass = '') {
         super();
         this.address = address;
         this.port = port;
@@ -1370,12 +1527,14 @@ Outbound.SocksSettings = class extends CommonClass {
 
     static fromJson(json = {}) {
         let servers = json.servers;
-        if (ObjectUtil.isArrEmpty(servers)) servers = [{ users: [{}] }];
+        if (ObjectUtil.isEmpty(servers) || ObjectUtil.isArrEmpty(servers)) servers = [{ users: [{}] }];
+        const users = servers[0].users;
+        const hasUsers = Array.isArray(users) && users.length > 0;
         return new Outbound.SocksSettings(
             servers[0].address,
             servers[0].port,
-            ObjectUtil.isArrEmpty(servers[0].users) ? '' : servers[0].users[0].user,
-            ObjectUtil.isArrEmpty(servers[0].users) ? '' : servers[0].users[0].pass,
+            hasUsers ? (users[0].user ?? '') : '',
+            hasUsers ? (users[0].pass ?? '') : '',
         );
     }
 
@@ -1384,13 +1543,15 @@ Outbound.SocksSettings = class extends CommonClass {
             servers: [{
                 address: this.address,
                 port: this.port,
-                users: ObjectUtil.isEmpty(this.user) ? [] : [{ user: this.user, pass: this.pass }],
+                users: ObjectUtil.isEmpty(this.user) && ObjectUtil.isEmpty(this.pass)
+                    ? []
+                    : [{ user: this.user ?? '', pass: this.pass ?? '' }],
             }],
         };
     }
 };
 Outbound.HttpSettings = class extends CommonClass {
-    constructor(address, port, user, pass) {
+    constructor(address, port, user = '', pass = '') {
         super();
         this.address = address;
         this.port = port;
@@ -1400,12 +1561,14 @@ Outbound.HttpSettings = class extends CommonClass {
 
     static fromJson(json = {}) {
         let servers = json.servers;
-        if (ObjectUtil.isArrEmpty(servers)) servers = [{ users: [{}] }];
+        if (ObjectUtil.isEmpty(servers) || ObjectUtil.isArrEmpty(servers)) servers = [{ users: [{}] }];
+        const users = servers[0].users;
+        const hasUsers = Array.isArray(users) && users.length > 0;
         return new Outbound.HttpSettings(
             servers[0].address,
             servers[0].port,
-            ObjectUtil.isArrEmpty(servers[0].users) ? '' : servers[0].users[0].user,
-            ObjectUtil.isArrEmpty(servers[0].users) ? '' : servers[0].users[0].pass,
+            hasUsers ? (users[0].user ?? '') : '',
+            hasUsers ? (users[0].pass ?? '') : '',
         );
     }
 
@@ -1414,7 +1577,9 @@ Outbound.HttpSettings = class extends CommonClass {
             servers: [{
                 address: this.address,
                 port: this.port,
-                users: ObjectUtil.isEmpty(this.user) ? [] : [{ user: this.user, pass: this.pass }],
+                users: ObjectUtil.isEmpty(this.user) && ObjectUtil.isEmpty(this.pass)
+                    ? []
+                    : [{ user: this.user ?? '', pass: this.pass ?? '' }],
             }],
         };
     }

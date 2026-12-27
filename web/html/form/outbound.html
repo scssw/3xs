@@ -249,7 +249,7 @@
         </a-form-item>
         <a-form-item label='{{ i18n "pages.inbounds.port" }}'>
           <a-input-number v-model.number="outbound.settings.port" :min="1"
-            :max="65532"></a-input-number>
+            :max="65535"></a-input-number>
         </a-form-item>
       </template>
 
@@ -772,7 +772,8 @@
     <a-space direction="vertical" :size="10" :style="{ marginTop: '10px' }">
       <a-input addon-before='{{ i18n "pages.xray.outbound.link" }}'
         v-model.trim="outModal.link"
-        placeholder="vmess:// vless:// trojan:// ss:// hysteria2://">
+        placeholder="vmess:// vless:// trojan:// ss:// hysteria2:// socks5:// socks:// http://"
+        @keyup.enter="convertLink">
         <a-icon slot="addonAfter" type="form" @click="convertLink"></a-icon>
       </a-input>
       <textarea :style="{ position: 'absolute', left: '-800px' }"

@@ -108,7 +108,7 @@
                 return this.outModal.outbound.canEnableTls();
             },
             convertLink(){
-                newOutbound = Outbound.fromLink(outModal.link);
+                const newOutbound = Outbound.fromLink(outModal.link);
                 if(newOutbound){
                     this.outModal.outbound = newOutbound;
                     this.outModal.toggleJson(true);
