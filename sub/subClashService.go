@@ -321,7 +321,7 @@ func (s *SubClashService) buildProxy(inbound *model.Inbound, client model.Client
 	}
 
 	network, _ := stream["network"].(string)
-	if !s.applyTransport(proxy, network, stream) {
+	if !s.applyTransport(proxy, inbound.Protocol, network, stream) {
 		return nil
 	}
 
@@ -343,8 +343,8 @@ func (s *SubClashService) buildProxy(inbound *model.Inbound, client model.Client
 		}
 		var inboundSettings map[string]any
 		json.Unmarshal([]byte(inbound.Settings), &inboundSettings)
-		if encryption, ok := inboundSettings["encryption"].(string); ok && encryption != "" {
-			proxy["packet-encoding"] = encryption
+		if encryption, ok := inboundSettings["encryption"].(string); ok && encryption != "" && encryption != "none" {
+			proxy["encryption"] = encryption
 		}
 	case model.Trojan:
 		proxy["type"] = "trojan"
@@ -449,7 +449,7 @@ func (s *SubClashService) buildHysteriaProxy(inbound *model.Inbound, client mode
 	return proxy
 }
 
-func (s *SubClashService) applyTransport(proxy map[string]any, network string, stream map[string]any) bool {
+func (s *SubClashService) applyTransport(proxy map[string]any, protocol model.Protocol, network string, stream map[string]any) bool {
 	switch network {
 	case "", "tcp":
 		proxy["network"] = "tcp"
@@ -499,9 +499,79 @@ func (s *SubClashService) applyTransport(proxy map[string]any, network string, s
 			proxy["grpc-opts"] = grpcOpts
 		}
 		return true
+	case "xhttp":
+		if protocol != model.VLESS {
+			return false
+		}
+		proxy["network"] = "xhttp"
+		xhttp, _ := stream["xhttpSettings"].(map[string]any)
+		xhttpOpts := map[string]any{}
+		if xhttp != nil {
+			if path, ok := xhttp["path"].(string); ok && path != "" {
+				xhttpOpts["path"] = path
+			}
+			host := ""
+			if v, ok := xhttp["host"].(string); ok && v != "" {
+				host = v
+			} else if headers, ok := xhttp["headers"].(map[string]any); ok {
+				host = searchHost(headers)
+			}
+			if host != "" {
+				xhttpOpts["host"] = host
+			}
+			if mode, ok := xhttp["mode"].(string); ok && mode != "" {
+				xhttpOpts["mode"] = mode
+			}
+			if rawHeaders, ok := xhttp["headers"].(map[string]any); ok && len(rawHeaders) > 0 {
+				headers := make(map[string]string, len(rawHeaders))
+				for k, v := range rawHeaders {
+					if strings.EqualFold(k, "Host") {
+						continue
+					}
+					if sVal, ok := v.(string); ok && sVal != "" {
+						headers[k] = sVal
+					}
+				}
+				if len(headers) > 0 {
+					xhttpOpts["headers"] = headers
+				}
+			}
+			if noGRPCHeader, ok := xhttp["noGRPCHeader"].(bool); ok && noGRPCHeader {
+				xhttpOpts["no-grpc-header"] = true
+			}
+			if xPaddingBytes := formatXHTTPStringOption(xhttp["xPaddingBytes"]); xPaddingBytes != "" {
+				xhttpOpts["x-padding-bytes"] = xPaddingBytes
+			}
+			if scMaxEachPostBytes := formatXHTTPStringOption(xhttp["scMaxEachPostBytes"]); scMaxEachPostBytes != "" {
+				xhttpOpts["sc-max-each-post-bytes"] = scMaxEachPostBytes
+			}
+			if scMinPostsIntervalMs := formatXHTTPStringOption(xhttp["scMinPostsIntervalMs"]); scMinPostsIntervalMs != "" {
+				xhttpOpts["sc-min-posts-interval-ms"] = scMinPostsIntervalMs
+			}
+		}
+		if len(xhttpOpts) > 0 {
+			proxy["xhttp-opts"] = xhttpOpts
+		}
+		return true
 	default:
 		return false
 	}
+}
+
+func formatXHTTPStringOption(v any) string {
+	switch val := v.(type) {
+	case string:
+		return strings.TrimSpace(val)
+	case float64:
+		if val > 0 {
+			return fmt.Sprintf("%.0f", val)
+		}
+	case int:
+		if val > 0 {
+			return fmt.Sprintf("%d", val)
+		}
+	}
+	return ""
 }
 
 func (s *SubClashService) applySecurity(proxy map[string]any, security string, stream map[string]any) bool {
@@ -523,21 +593,19 @@ func (s *SubClashService) applySecurity(proxy map[string]any, security string, s
 			if fingerprint, ok := tlsSettings["fingerprint"].(string); ok && fingerprint != "" {
 				proxy["client-fingerprint"] = fingerprint
 			}
-			if proxy["type"] == "anytls" {
-				if alpnList, ok := tlsSettings["alpn"].([]any); ok && len(alpnList) > 0 {
-					out := make([]string, 0, len(alpnList))
-					for _, a := range alpnList {
-						if alpnStr, ok := a.(string); ok && alpnStr != "" {
-							out = append(out, alpnStr)
-						}
-					}
-					if len(out) > 0 {
-						proxy["alpn"] = out
+			if alpnList, ok := tlsSettings["alpn"].([]any); ok && len(alpnList) > 0 {
+				out := make([]string, 0, len(alpnList))
+				for _, a := range alpnList {
+					if alpnStr, ok := a.(string); ok && alpnStr != "" {
+						out = append(out, alpnStr)
 					}
 				}
-				if insecure, ok := tlsSettings["allowInsecure"].(bool); ok && insecure {
-					proxy["skip-cert-verify"] = true
+				if len(out) > 0 {
+					proxy["alpn"] = out
 				}
+			}
+			if insecure, ok := tlsSettings["allowInsecure"].(bool); ok && insecure {
+				proxy["skip-cert-verify"] = true
 			}
 		}
 		return true
